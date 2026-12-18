@@ -261,6 +261,15 @@ impl RuleSet {
         Ok(())
     }
 
+    /// Whether the rule has no positive value condition, so it can match (and drop) most records.
+    pub fn is_unanchored(&self, rule_idx: usize) -> bool {
+        self.rules.get(rule_idx).is_some_and(|r| {
+            !r.matches
+                .iter()
+                .any(|m| !m.negate && !matches!(m.op, MatchOp::Absent(_)))
+        })
+    }
+
     /// Describe the rule's `eventSource`/`eventName` conditions for
     /// diagnostics, or `None` if it has neither. Lets the CLI's `validate` stay
     /// out of `Match` internals, which differ between schema versions.
@@ -635,6 +644,35 @@ rules:
             rs.index_key_description(0).as_deref(),
             Some("eventSource any_of [\"kms.amazonaws.com\", \"ec2.amazonaws.com\"]")
         );
+    }
+
+    #[test]
+    fn a_rule_of_only_negated_or_absent_conditions_is_unanchored() {
+        let rs = RuleSet::parse(
+            br#"
+version: 2.0.0
+rules:
+  - name: negated
+    matches:
+      - field: eventSource
+        equals: kms.amazonaws.com
+        negate: true
+  - name: absent
+    matches:
+      - field: errorCode
+        absent: true
+  - name: anchored
+    matches:
+      - field: eventSource
+        equals: kms.amazonaws.com
+      - field: errorCode
+        absent: true
+"#,
+        )
+        .expect("must parse");
+        assert!(rs.is_unanchored(0));
+        assert!(rs.is_unanchored(1));
+        assert!(!rs.is_unanchored(2));
     }
 
     #[test]

@@ -30,6 +30,8 @@ fn checked_or_default<T: TryFrom<u64>>(v: u64, default: T) -> T {
 pub struct S3ObjectStore {
     client: Client,
     multipart_part_bytes: usize,
+    source_owner: Option<String>,
+    dest_owner: Option<String>,
 }
 
 impl S3ObjectStore {
@@ -63,12 +65,26 @@ impl S3ObjectStore {
         Self {
             client,
             multipart_part_bytes: DEFAULT_MULTIPART_PART_BYTES,
+            source_owner: None,
+            dest_owner: None,
         }
+    }
+
+    /// `ExpectedBucketOwner` for reads (`source`) and writes (`dest`).
+    pub fn with_expected_owners(mut self, source: Option<String>, dest: Option<String>) -> Self {
+        self.source_owner = source;
+        self.dest_owner = dest;
+        self
     }
 
     pub fn with_multipart_part_bytes(mut self, n: usize) -> Self {
         self.multipart_part_bytes = n;
         self
+    }
+
+    /// The `(source, destination)` expected bucket owners.
+    pub fn expected_owners(&self) -> (Option<&str>, Option<&str>) {
+        (self.source_owner.as_deref(), self.dest_owner.as_deref())
     }
 
     /// The multipart part size this store uploads with. Public so a composition
@@ -88,7 +104,12 @@ impl S3ObjectStore {
         let mut keys = Vec::new();
         let mut continuation: Option<String> = None;
         loop {
-            let mut req = self.client.list_objects_v2().bucket(bucket).prefix(prefix);
+            let mut req = self
+                .client
+                .list_objects_v2()
+                .bucket(bucket)
+                .prefix(prefix)
+                .set_expected_bucket_owner(self.source_owner.clone());
             if let Some(token) = &continuation {
                 req = req.continuation_token(token);
             }
@@ -120,6 +141,7 @@ impl ObjectStore for S3ObjectStore {
             .get_object()
             .bucket(b)
             .key(k)
+            .set_expected_bucket_owner(self.source_owner.clone())
             .send()
             .await
             .map_err(|e| map_get_error(e, b, k))?;
@@ -140,6 +162,7 @@ impl ObjectStore for S3ObjectStore {
             .get_object()
             .bucket(b)
             .key(k)
+            .set_expected_bucket_owner(self.source_owner.clone())
             .send()
             .await
             .map_err(|e| map_get_error(e, b, k))?;
@@ -154,6 +177,7 @@ impl ObjectStore for S3ObjectStore {
         self.client
             .put_object()
             .bucket(b)
+            .set_expected_bucket_owner(self.dest_owner.clone())
             .key(k)
             .content_type(meta.content_type)
             .content_encoding(meta.content_encoding)
@@ -175,6 +199,7 @@ impl ObjectStore for S3ObjectStore {
             .client
             .create_multipart_upload()
             .bucket(b)
+            .set_expected_bucket_owner(self.dest_owner.clone())
             .key(k)
             .content_type(meta.content_type)
             .content_encoding(meta.content_encoding)
@@ -208,6 +233,7 @@ impl ObjectStore for S3ObjectStore {
             .client
             .complete_multipart_upload()
             .bucket(b)
+            .set_expected_bucket_owner(self.dest_owner.clone())
             .key(k)
             .upload_id(upload_id)
             .multipart_upload(
@@ -236,6 +262,7 @@ impl S3ObjectStore {
             .client
             .abort_multipart_upload()
             .bucket(b)
+            .set_expected_bucket_owner(self.dest_owner.clone())
             .key(k)
             .upload_id(upload_id)
             .send()
@@ -278,6 +305,7 @@ impl S3ObjectStore {
                 .client
                 .upload_part()
                 .bucket(b)
+                .set_expected_bucket_owner(self.dest_owner.clone())
                 .key(k)
                 .upload_id(upload_id)
                 .part_number(part_number)

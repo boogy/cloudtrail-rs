@@ -393,6 +393,14 @@ async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()
     for &rule_idx in engine.always_rules() {
         eprintln!("{}", explain_always_rule(&rule_set, rule_idx));
     }
+    for (rule_idx, rule) in rule_set.rules.iter().enumerate() {
+        if rule_set.is_unanchored(rule_idx) {
+            eprintln!(
+                "warning: rule {:?} has only negated/absent conditions: it may drop most records",
+                rule.name
+            );
+        }
+    }
 
     let unindexed = engine.always_rules().len();
     if let Some(ceiling) = max_unindexed {

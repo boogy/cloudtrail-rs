@@ -8,6 +8,31 @@ use aws_smithy_http_client::Builder;
 use aws_smithy_http_client::tls::Provider;
 use aws_smithy_http_client::tls::rustls_provider::CryptoMode;
 use aws_smithy_runtime_api::client::http::SharedHttpClient;
+use aws_smithy_types::timeout::TimeoutConfig;
+use std::time::Duration;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Whole-operation cap for the small rules fetch, which runs during cold-start init.
+const CONFIG_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Connect and read timeouts for every client. No operation timeout: a
+/// streamed object upload legitimately runs for minutes.
+pub fn data_timeouts() -> TimeoutConfig {
+    TimeoutConfig::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()
+}
+
+/// [`data_timeouts`] plus a short per-operation cap, for config fetches.
+pub fn config_timeouts() -> TimeoutConfig {
+    TimeoutConfig::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .operation_attempt_timeout(CONFIG_OPERATION_TIMEOUT)
+        .build()
+}
 
 pub fn ring_http_client() -> SharedHttpClient {
     Builder::new()
@@ -29,6 +54,7 @@ pub async fn load_aws_config(
 ) -> aws_config::SdkConfig {
     aws_config::defaults(behavior_version)
         .http_client(ring_http_client())
+        .timeout_config(data_timeouts())
         .load()
         .await
 }

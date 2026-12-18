@@ -10,12 +10,13 @@ use cloudtrail_rs_core::error::ConfigError;
 use cloudtrail_rs_core::model::VersionTag;
 use cloudtrail_rs_core::ports::ConfigSource;
 
-use crate::http_client::ring_http_client;
+use crate::http_client::{config_timeouts, ring_http_client};
 
 pub struct S3ConfigSource {
     client: Client,
     bucket: String,
     key: String,
+    expected_owner: Option<String>,
 }
 
 impl S3ConfigSource {
@@ -23,6 +24,7 @@ impl S3ConfigSource {
     pub fn new(conf: &SdkConfig, bucket: impl Into<String>, key: impl Into<String>) -> Self {
         let s3_conf = aws_sdk_s3::config::Builder::from(conf)
             .http_client(ring_http_client())
+            .timeout_config(config_timeouts())
             .build();
         Self::from_client(Client::from_conf(s3_conf), bucket, key)
     }
@@ -34,7 +36,14 @@ impl S3ConfigSource {
             client,
             bucket: bucket.into(),
             key: key.into(),
+            expected_owner: None,
         }
+    }
+
+    /// `ExpectedBucketOwner` for the HEAD and GET of the config object.
+    pub fn with_expected_owner(mut self, owner: Option<String>) -> Self {
+        self.expected_owner = owner;
+        self
     }
 }
 
@@ -46,6 +55,7 @@ impl ConfigSource for S3ConfigSource {
             .head_object()
             .bucket(&self.bucket)
             .key(&self.key)
+            .set_expected_bucket_owner(self.expected_owner.clone())
             .send()
             .await
             .map_err(|e| ConfigError::Source(format!("{}", DisplayErrorContext(e))))?;
@@ -61,6 +71,7 @@ impl ConfigSource for S3ConfigSource {
             .get_object()
             .bucket(&self.bucket)
             .key(&self.key)
+            .set_expected_bucket_owner(self.expected_owner.clone())
             .send()
             .await
             .map_err(|e| ConfigError::Source(format!("{}", DisplayErrorContext(e))))?;

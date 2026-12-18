@@ -255,9 +255,6 @@ fn default_gzip_chunks() -> usize {
 fn default_partial_batch_failures() -> bool {
     true
 }
-fn default_rules_uri() -> String {
-    "s3://sec-config/cloudtrail/rules.yaml".to_string()
-}
 fn default_rules_ttl_seconds() -> u64 {
     300
 }
@@ -279,6 +276,12 @@ pub struct Source {
     pub include_key_regex: String,
     #[serde(default = "default_exclude_key_regex")]
     pub exclude_key_regex: String,
+    /// Buckets an event may name as its source. Empty allows any bucket.
+    #[serde(default)]
+    pub allowed_buckets: Vec<String>,
+    /// Account id sent as `ExpectedBucketOwner` on every source read.
+    #[serde(default)]
+    pub expected_bucket_owner: Option<String>,
 }
 
 impl Default for Source {
@@ -286,7 +289,16 @@ impl Default for Source {
         Self {
             include_key_regex: default_include_key_regex(),
             exclude_key_regex: default_exclude_key_regex(),
+            allowed_buckets: Vec::new(),
+            expected_bucket_owner: None,
         }
+    }
+}
+
+impl Source {
+    /// Whether `bucket` passes `allowed_buckets`.
+    pub fn bucket_allowed(&self, bucket: &str) -> bool {
+        self.allowed_buckets.is_empty() || self.allowed_buckets.iter().any(|b| b == bucket)
     }
 }
 
@@ -337,6 +349,9 @@ pub struct Destination {
     pub bucket: String,
     #[serde(default)]
     pub key_prefix: String,
+    /// Account id sent as `ExpectedBucketOwner` on every destination write.
+    #[serde(default)]
+    pub expected_bucket_owner: Option<String>,
 }
 
 /// Buffer vs. stream selection and their size knobs.
@@ -425,20 +440,25 @@ pub struct Sqs {
 }
 
 /// Where the exclusion rules document lives and how long it is cached.
+/// `uri` is required: a default would name a bucket someone else could own.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
-    #[serde(default = "default_rules_uri")]
+    #[serde(default)]
     pub uri: String,
     #[serde(default = "default_rules_ttl_seconds")]
     pub ttl_seconds: u64,
+    /// Account id sent as `ExpectedBucketOwner` when `uri` is `s3://`.
+    #[serde(default)]
+    pub expected_bucket_owner: Option<String>,
 }
 
 impl Default for Rules {
     fn default() -> Self {
         Self {
-            uri: default_rules_uri(),
+            uri: String::new(),
             ttl_seconds: default_rules_ttl_seconds(),
+            expected_bucket_owner: None,
         }
     }
 }
@@ -543,6 +563,23 @@ impl Document {
     fn apply_env(&mut self, env: &dyn Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
         apply(env, "CT_DEST_BUCKET", |v| self.destination.bucket = v)?;
         apply(env, "CT_KEY_PREFIX", |v| self.destination.key_prefix = v)?;
+        apply(env, "CT_DEST_EXPECTED_BUCKET_OWNER", |v| {
+            self.destination.expected_bucket_owner = Some(v)
+        })?;
+        apply(env, "CT_SOURCE_EXPECTED_BUCKET_OWNER", |v| {
+            self.source.expected_bucket_owner = Some(v)
+        })?;
+        apply(env, "CT_RULES_EXPECTED_BUCKET_OWNER", |v| {
+            self.rules.expected_bucket_owner = Some(v)
+        })?;
+        apply(env, "CT_SOURCE_BUCKETS", |v: String| {
+            self.source.allowed_buckets = v
+                .split(',')
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .map(str::to_string)
+                .collect()
+        })?;
         apply(env, "CT_SOURCE_INCLUDE_KEY_REGEX", |v| {
             self.source.include_key_regex = v
         })?;
@@ -607,6 +644,36 @@ impl Document {
                  CT_DEST_BUCKET"
                     .to_string(),
             ));
+        }
+
+        if self.rules.uri.is_empty() {
+            return Err(ConfigError::Parse(
+                "rules.uri is required: set it in the settings file or via CT_RULES_URI"
+                    .to_string(),
+            ));
+        }
+
+        for (field, owner) in [
+            (
+                "source.expected_bucket_owner",
+                &self.source.expected_bucket_owner,
+            ),
+            (
+                "destination.expected_bucket_owner",
+                &self.destination.expected_bucket_owner,
+            ),
+            (
+                "rules.expected_bucket_owner",
+                &self.rules.expected_bucket_owner,
+            ),
+        ] {
+            if let Some(id) = owner
+                && !(id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err(ConfigError::Parse(format!(
+                    "{field} {id:?} is not a 12-digit AWS account id"
+                )));
+            }
         }
 
         // Compiled at load time: left uncompiled, an invalid pattern panics
@@ -793,7 +860,10 @@ mod tests {
 
     #[test]
     fn every_documented_default_holds_with_no_file() {
-        let env = env_map(&[("CT_DEST_BUCKET", "only-the-required-bucket")]);
+        let env = env_map(&[
+            ("CT_DEST_BUCKET", "only-the-required-bucket"),
+            ("CT_RULES_URI", "file:///rules.yaml"),
+        ]);
         let settings = Settings::from_parts(None, &|k| env.get(k).cloned())
             .expect("no-file load with CT_DEST_BUCKET must succeed");
 
@@ -818,16 +888,76 @@ mod tests {
         );
         assert!(settings.behavior.partial_batch_failures);
         assert_eq!(settings.sqs.body_format, SqsBodyFormat::Auto);
-        assert_eq!(settings.rules.uri, "s3://sec-config/cloudtrail/rules.yaml");
+        assert_eq!(settings.rules.uri, "file:///rules.yaml");
         assert_eq!(settings.rules.ttl_seconds, 300);
         assert_eq!(settings.observability.metrics, MetricsMode::Emf);
         assert_eq!(settings.observability.namespace, "cloudtrail-rs");
         assert_eq!(settings.observability.log_level, "info");
+        assert!(settings.source.allowed_buckets.is_empty());
+        assert_eq!(settings.source.expected_bucket_owner, None);
+        assert_eq!(settings.destination.expected_bucket_owner, None);
+        assert_eq!(settings.rules.expected_bucket_owner, None);
+    }
+
+    #[test]
+    fn missing_rules_uri_is_a_hard_error() {
+        let env = env_map(&[("CT_DEST_BUCKET", "b")]);
+        let err = Settings::from_parts(None, &|k| env.get(k).cloned())
+            .expect_err("no rules.uri must fail: there is no safe default bucket");
+        assert!(err.to_string().contains("rules.uri is required"), "{err}");
+    }
+
+    #[test]
+    fn rejects_an_expected_bucket_owner_that_is_not_an_account_id() {
+        for var in [
+            "CT_SOURCE_EXPECTED_BUCKET_OWNER",
+            "CT_DEST_EXPECTED_BUCKET_OWNER",
+            "CT_RULES_EXPECTED_BUCKET_OWNER",
+        ] {
+            let env = env_map(&[
+                ("CT_DEST_BUCKET", "b"),
+                ("CT_RULES_URI", "file:///r.yaml"),
+                (var, "12345"),
+            ]);
+            Settings::from_parts(None, &|k| env.get(k).cloned())
+                .expect_err("a non-12-digit owner must be rejected");
+        }
+    }
+
+    #[test]
+    fn source_controls_parse_from_env() {
+        let env = env_map(&[
+            ("CT_DEST_BUCKET", "b"),
+            ("CT_RULES_URI", "file:///r.yaml"),
+            ("CT_SOURCE_BUCKETS", " trail-a , ,trail-b"),
+            ("CT_SOURCE_EXPECTED_BUCKET_OWNER", "111122223333"),
+            ("CT_DEST_EXPECTED_BUCKET_OWNER", "444455556666"),
+            ("CT_RULES_EXPECTED_BUCKET_OWNER", "777788889999"),
+        ]);
+        let s = Settings::from_parts(None, &|k| env.get(k).cloned()).expect("must load");
+        assert_eq!(s.source.allowed_buckets, ["trail-a", "trail-b"]);
+        assert!(s.source.bucket_allowed("trail-b"));
+        assert!(!s.source.bucket_allowed("attacker"));
+        assert_eq!(
+            s.source.expected_bucket_owner.as_deref(),
+            Some("111122223333")
+        );
+        assert_eq!(
+            s.destination.expected_bucket_owner.as_deref(),
+            Some("444455556666")
+        );
+        assert_eq!(
+            s.rules.expected_bucket_owner.as_deref(),
+            Some("777788889999")
+        );
     }
 
     #[test]
     fn loads_with_no_file_when_ct_dest_bucket_is_set() {
-        let env = env_map(&[("CT_DEST_BUCKET", "env-only-bucket")]);
+        let env = env_map(&[
+            ("CT_DEST_BUCKET", "env-only-bucket"),
+            ("CT_RULES_URI", "file:///rules.yaml"),
+        ]);
         let settings = Settings::from_parts(None, &|k| env.get(k).cloned())
             .expect("CT_DEST_BUCKET alone must be enough with no file");
         assert_eq!(settings.destination.bucket, "env-only-bucket");
@@ -907,7 +1037,7 @@ mod tests {
 
     #[test]
     fn rejects_version_other_than_one() {
-        let yaml = b"version: 2\ndestination:\n  bucket: b\n";
+        let yaml = b"version: 2\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\n";
         let err =
             Settings::from_parts(Some(yaml), &no_env).expect_err("version 2 must be rejected");
         assert!(matches!(err, crate::error::ConfigError::Parse(_)));
@@ -915,7 +1045,7 @@ mod tests {
 
     #[test]
     fn rejects_non_integer_version() {
-        let yaml = b"version: \"1\"\ndestination:\n  bucket: b\n";
+        let yaml = b"version: \"1\"\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\n";
         let err = Settings::from_parts(Some(yaml), &no_env).expect_err(
             "a string version must be rejected: version is an integer here, not semver",
         );
@@ -924,7 +1054,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_field() {
-        let yaml = b"version: 1\ndestination:\n  bucket: b\n  bogus: true\n";
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\n  bogus: true\n";
         let err =
             Settings::from_parts(Some(yaml), &no_env).expect_err("unknown field must be rejected");
         assert!(matches!(err, crate::error::ConfigError::Parse(_)));
@@ -934,7 +1064,7 @@ mod tests {
 
     #[test]
     fn rejects_gzip_level_above_nine() {
-        let yaml = b"version: 1\ndestination:\n  bucket: b\nprocessing:\n  gzip_level: 10\n";
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nprocessing:\n  gzip_level: 10\n";
         let err = Settings::from_parts(Some(yaml), &no_env)
             .expect_err("gzip_level 10 must be rejected: flate2's rust_backend panics above 9");
         assert!(matches!(err, crate::error::ConfigError::Parse(_)));
@@ -946,7 +1076,7 @@ mod tests {
 
     #[test]
     fn accepts_gzip_level_nine_boundary() {
-        let yaml = b"version: 1\ndestination:\n  bucket: b\nprocessing:\n  gzip_level: 9\n";
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nprocessing:\n  gzip_level: 9\n";
         let settings = Settings::from_parts(Some(yaml), &no_env)
             .expect("gzip_level 9 is the highest valid level and must be accepted");
         assert_eq!(settings.processing.gzip_level, 9);
@@ -956,13 +1086,13 @@ mod tests {
 
     #[test]
     fn accepts_valid_key_regexes() {
-        let yaml = b"version: 1\ndestination:\n  bucket: b\nsource:\n  include_key_regex: \"\\\\.json\\\\.gz$\"\n  exclude_key_regex: \"^ok$\"\n";
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nsource:\n  include_key_regex: \"\\\\.json\\\\.gz$\"\n  exclude_key_regex: \"^ok$\"\n";
         Settings::from_parts(Some(yaml), &no_env).expect("valid regexes must pass validation");
     }
 
     #[test]
     fn rejects_uncompilable_include_key_regex() {
-        let yaml = b"version: 1\ndestination:\n  bucket: b\nsource:\n  include_key_regex: \"[\"\n";
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nsource:\n  include_key_regex: \"[\"\n";
         let err = Settings::from_parts(Some(yaml), &no_env)
             .expect_err("an unterminated character class must be rejected");
         assert!(matches!(err, crate::error::ConfigError::Parse(_)));
@@ -974,7 +1104,7 @@ mod tests {
 
     #[test]
     fn rejects_uncompilable_exclude_key_regex() {
-        let yaml = b"version: 1\ndestination:\n  bucket: b\nsource:\n  exclude_key_regex: \"[\"\n";
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nsource:\n  exclude_key_regex: \"[\"\n";
         let err = Settings::from_parts(Some(yaml), &no_env)
             .expect_err("an unterminated character class must be rejected");
         assert!(matches!(err, crate::error::ConfigError::Parse(_)));
@@ -988,7 +1118,7 @@ mod tests {
 
     #[test]
     fn rejects_max_object_bytes_below_stream_threshold_bytes() {
-        let yaml = b"version: 1\ndestination:\n  bucket: b\nprocessing:\n  stream_threshold_bytes: 100\n  max_object_bytes: 99\n";
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nprocessing:\n  stream_threshold_bytes: 100\n  max_object_bytes: 99\n";
         let err = Settings::from_parts(Some(yaml), &no_env).expect_err(
             "max_object_bytes smaller than stream_threshold_bytes must be rejected: buffer-mode \
              objects would be guaranteed to exceed the cap",
@@ -1003,7 +1133,7 @@ mod tests {
 
     #[test]
     fn accepts_max_object_bytes_equal_to_stream_threshold_bytes_boundary() {
-        let yaml = b"version: 1\ndestination:\n  bucket: b\nprocessing:\n  stream_threshold_bytes: 100\n  max_object_bytes: 100\n";
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nprocessing:\n  stream_threshold_bytes: 100\n  max_object_bytes: 100\n";
         let settings = Settings::from_parts(Some(yaml), &no_env)
             .expect("max_object_bytes == stream_threshold_bytes must be accepted");
         assert_eq!(settings.processing.max_object_bytes, 100);
@@ -1015,7 +1145,7 @@ mod tests {
     #[test]
     fn rejects_multipart_part_bytes_below_s3_minimum() {
         let yaml =
-            b"version: 1\ndestination:\n  bucket: b\nprocessing:\n  multipart_part_bytes: 5242879\n";
+            b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nprocessing:\n  multipart_part_bytes: 5242879\n";
         let err = Settings::from_parts(Some(yaml), &no_env)
             .expect_err("multipart_part_bytes below S3's 5 MiB minimum must be rejected");
         assert!(matches!(err, crate::error::ConfigError::Parse(_)));
@@ -1028,7 +1158,7 @@ mod tests {
     #[test]
     fn accepts_multipart_part_bytes_at_s3_minimum_boundary() {
         let yaml =
-            b"version: 1\ndestination:\n  bucket: b\nprocessing:\n  multipart_part_bytes: 5242880\n";
+            b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nprocessing:\n  multipart_part_bytes: 5242880\n";
         let settings = Settings::from_parts(Some(yaml), &no_env)
             .expect("multipart_part_bytes exactly at S3's 5 MiB minimum must be accepted");
         assert_eq!(settings.processing.multipart_part_bytes, 5_242_880);

@@ -25,7 +25,12 @@ struct Cached<T> {
 
 struct State<T> {
     cached: Option<Cached<T>>,
+    /// Set by a failed refresh: no new attempt before this instant.
+    retry_at: Option<Instant>,
 }
+
+/// Upper bound on the wait after a failed refresh; capped at `ttl`.
+const FAILURE_BACKOFF: Duration = Duration::from_secs(10);
 
 /// Caches one compiled `T`, refreshed from `src` at most once per `ttl`.
 ///
@@ -37,7 +42,8 @@ struct State<T> {
 ///   TTL clock with zero re-fetch/re-compile, a mismatch triggers a real
 ///   fetch + compile.
 /// - Any refresh failure (`version()` or `fetch()`/`compile` erroring) keeps
-///   the previously cached value, if any, and counts a `ConfigLoadErrors`.
+///   the previously cached value, if any, counts a `ConfigLoadErrors`, logs
+///   the error, and suppresses further attempts for `min(ttl, 10s)`.
 pub struct ConfigStore<T> {
     src: Arc<dyn ConfigSource>,
     ttl: Duration,
@@ -58,7 +64,10 @@ impl<T: Clone + Send + Sync> ConfigStore<T> {
             ttl,
             compile,
             metrics,
-            state: Mutex::new(State { cached: None }),
+            state: Mutex::new(State {
+                cached: None,
+                retry_at: None,
+            }),
         }
     }
 
@@ -69,7 +78,10 @@ impl<T: Clone + Send + Sync> ConfigStore<T> {
         let now = Instant::now();
         match self.fetch_and_compile().await {
             Ok((value, version)) => self.store(value, version, now),
-            Err(_) => self.metrics.add_config_load_errors(1),
+            Err(e) => {
+                self.metrics.add_config_load_errors(1);
+                tracing::error!(error = %e, "initial rules load failed");
+            }
         }
     }
 
@@ -79,10 +91,11 @@ impl<T: Clone + Send + Sync> ConfigStore<T> {
         let now = Instant::now();
         let stale = {
             let state = self.state.lock().expect("ConfigStore mutex poisoned");
-            match &state.cached {
+            let expired = match &state.cached {
                 None => true,
                 Some(c) => now.duration_since(c.fetched_at) >= self.ttl,
-            }
+            };
+            expired && state.retry_at.is_none_or(|t| now >= t)
         };
         if stale {
             self.refresh(now).await;
@@ -105,19 +118,26 @@ impl<T: Clone + Send + Sync> ConfigStore<T> {
             // Never loaded: nothing cheaper to check than a real fetch.
             match self.fetch_and_compile().await {
                 Ok((value, version)) => self.store(value, version, now),
-                Err(_) => self.metrics.add_config_load_errors(1),
+                Err(e) => self.fail(&e, now),
             }
             return;
         };
 
         match self.src.version().await {
-            Err(_) => self.metrics.add_config_load_errors(1),
+            Err(e) => self.fail(&e, now),
             Ok(new_version) if new_version == cached_version => self.touch(now),
             Ok(_) => match self.fetch_and_compile().await {
                 Ok((value, version)) => self.store(value, version, now),
-                Err(_) => self.metrics.add_config_load_errors(1),
+                Err(e) => self.fail(&e, now),
             },
         }
+    }
+
+    fn fail(&self, e: &ConfigError, now: Instant) {
+        self.metrics.add_config_load_errors(1);
+        tracing::error!(error = %e, "rules refresh failed; keeping the cached ruleset, if any");
+        let mut state = self.state.lock().expect("ConfigStore mutex poisoned");
+        state.retry_at = Some(now + self.ttl.min(FAILURE_BACKOFF));
     }
 
     async fn fetch_and_compile(&self) -> Result<(T, VersionTag), ConfigError> {
@@ -133,6 +153,7 @@ impl<T: Clone + Send + Sync> ConfigStore<T> {
             version,
             fetched_at: now,
         });
+        state.retry_at = None;
     }
 
     /// Resets the TTL clock on an unchanged revalidation, without touching
@@ -142,6 +163,7 @@ impl<T: Clone + Send + Sync> ConfigStore<T> {
         if let Some(c) = &mut state.cached {
             c.fetched_at = now;
         }
+        state.retry_at = None;
     }
 }
 
@@ -343,5 +365,24 @@ mod tests {
             "prime's failed attempt, then get()'s retry"
         );
         assert_eq!(compiles.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_backs_off_instead_of_retrying_every_call() {
+        let src = Arc::new(StaticConfigSource::new(
+            b"v1".to_vec(),
+            VersionTag::Version(1),
+        ));
+        let store = ConfigStore::new(
+            src.clone(),
+            Duration::from_secs(300),
+            counting_compile(Arc::new(AtomicUsize::new(0))),
+            Arc::new(Metrics::default()),
+        );
+
+        src.fail_next_fetch();
+        assert_eq!(store.get().await, None);
+        assert_eq!(store.get().await, None);
+        assert_eq!(src.fetch_calls(), 1);
     }
 }

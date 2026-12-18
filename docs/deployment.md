@@ -81,7 +81,7 @@ flowchart LR
     FN -.pulls matching arch.-> IMG
 ```
 
-Create the function with `--package-type Image` and point `--code ImageUri=…@<digest>` at the module image; the multi-arch manifest lets Lambda pull the arch matching the function's `--architectures`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET`) on the function. Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
+Create the function with `--package-type Image` and point `--code ImageUri=…@<digest>` at the module image; the multi-arch manifest lets Lambda pull the arch matching the function's `--architectures`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET` and `CT_RULES_URI`) on the function. In production also set `CT_SOURCE_BUCKETS` and the three `CT_*_EXPECTED_BUCKET_OWNER` variables: the allowlist refuses events naming any other bucket, and `ExpectedBucketOwner` makes S3 reject a request to a bucket another account owns (bucket-name squatting, a deleted-and-recreated bucket). Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
 
 ## Required IAM actions
 

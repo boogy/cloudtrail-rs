@@ -268,6 +268,7 @@ fn base_settings(dest_bucket: &str, rules_uri: String) -> Settings {
         destination: Destination {
             bucket: dest_bucket.to_string(),
             key_prefix: String::new(),
+            expected_bucket_owner: None,
         },
         processing: Processing::default(),
         behavior: Behavior::default(),
@@ -275,6 +276,7 @@ fn base_settings(dest_bucket: &str, rules_uri: String) -> Settings {
         rules: Rules {
             uri: rules_uri,
             ttl_seconds: 300,
+            expected_bucket_owner: None,
         },
         observability: Observability::default(),
     }

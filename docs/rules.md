@@ -219,7 +219,7 @@ matches:
 
 ## Validating a ruleset
 
-[`cloudtrail-rs validate <rules-uri>`](cli.md#validate-uri) compiles the ruleset, prints rule/pattern counts, and warns about every rule that landed in `always` — that warning is your lever to get the speedup back. By default it exits non-zero only on an actual config error (bad YAML, invalid semver, unresolvable regex, duplicate rule name, empty `matches`), which is the minimum CI should gate on.
+[`cloudtrail-rs validate <rules-uri>`](cli.md#validate-uri) compiles the ruleset, prints rule/pattern counts, and warns about every rule that landed in `always` — that warning is your lever to get the speedup back. It also warns about any rule whose conditions are all negated or `absent`: such a rule matches, and drops, nearly every record. By default it exits non-zero only on an actual config error (bad YAML, invalid semver, unresolvable regex, duplicate rule name, empty `matches`), which is the minimum CI should gate on.
 
 Pass `--max-unindexed <PERCENT>` to also fail when too large a fraction of the ruleset landed in `always`, so a ruleset that silently loses its index fails CI instead of quietly getting slower.
 
