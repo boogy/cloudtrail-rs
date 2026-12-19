@@ -41,6 +41,7 @@ fn settings() -> Settings {
         destination: Destination {
             bucket: "dest-bucket".to_string(),
             key_prefix: String::new(),
+            expected_bucket_owner: None,
         },
         processing: Processing::default(),
         behavior: Behavior::default(),
@@ -71,7 +72,7 @@ async fn golden_eventbridge_payload_filters_and_writes_survivors() {
         "logs/test.json.gz",
         gzip(br#"{"Records":[{"eventName":"Decrypt"},{"eventName":"ConsoleLogin"}]}"#),
     );
-    let payload = br#"{"detail-type":"Object Created","detail":{"event-version":"1.0","bucket":{"name":"src-bucket"},"object":{"key":"logs/test.json.gz","size":64}}}"#.to_vec();
+    let payload = br#"{"source":"aws.s3","detail-type":"Object Created","detail":{"event-version":"1.0","bucket":{"name":"src-bucket"},"object":{"key":"logs/test.json.gz","size":64}}}"#.to_vec();
 
     let pipeline = Pipeline::new(
         Arc::new(settings()),

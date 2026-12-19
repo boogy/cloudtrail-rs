@@ -12,8 +12,8 @@ SAMPLE_GZ    := crates/core/tests/fixtures/sample.json.gz
 
 # `cargo test` only builds the ignored MiniStack tests when core carries the
 # S3 decoder, and the ignored suite lives in the aws crate's dev-deps.
-TEST_FLAGS   := --workspace --all-features
-LINT_FLAGS   := --workspace --all-targets --all-features
+TEST_FLAGS   := --locked --workspace --all-features
+LINT_FLAGS   := --locked --workspace --all-targets --all-features
 
 .DEFAULT_GOAL := help
 
@@ -31,7 +31,7 @@ build: ## Debug build of the whole workspace
 
 .PHONY: release
 release: ## Fast local `release` profile build (lean: no LTO) — verify it builds/links
-	$(CARGO) build --workspace --release
+	$(CARGO) build --locked --workspace --release
 
 .PHONY: lambda-build
 lambda-build: ## Cross-compile the four Lambda bootstrap binaries, shipped `dist` profile (needs cargo-lambda)
@@ -166,7 +166,7 @@ tag: ## Tag merged main with the workspace version (refuses to tag anywhere else
 .PHONY: release-musl
 release-musl: ## Local static-musl shipped `dist` build of the whole workspace for one target (needs musl-tools + rustup target)
 	CC_x86_64_unknown_linux_musl=musl-gcc CC_aarch64_unknown_linux_musl=musl-gcc \
-		$(CARGO) build --workspace --profile dist --target $(MUSL_TARGET)
+		$(CARGO) build --locked --workspace --profile dist --target $(MUSL_TARGET)
 
 # ---- toolchain ---------------------------------------------------------
 .PHONY: install-tools
@@ -221,7 +221,7 @@ tree-features: ## Prove each lambda binary pulls in exactly one decode-* feature
 	@set -eu; \
 	fail=0; \
 	for m in s3 sns sqs eventbridge; do \
-		tree="$$($(CARGO) tree -p cloudtrail-rs-lambda-$$m -e features)"; \
+		tree="$$($(CARGO) tree --locked -p cloudtrail-rs-lambda-$$m -e features)"; \
 		for other in s3 sns sqs eventbridge; do \
 			if [ "$$m" != "$$other" ]; then \
 				n="$$(printf '%s\n' "$$tree" | grep -c "decode-$$other" || true)"; \
@@ -238,7 +238,7 @@ tree-features: ## Prove each lambda binary pulls in exactly one decode-* feature
 .PHONY: core-no-aws
 core-no-aws: ## Prove crates/core has zero AWS dependencies (hexagonal boundary)
 	@set -eu; \
-	tree="$$($(CARGO) tree -p cloudtrail-rs-core -e normal --all-features)"; \
+	tree="$$($(CARGO) tree --locked -p cloudtrail-rs-core -e normal --all-features)"; \
 	hits="$$(printf '%s\n' "$$tree" | grep -iE '(^|[^a-z])aws[-_]|smithy' || true)"; \
 	if [ -n "$$hits" ]; then \
 		echo "FAIL: cloudtrail-rs-core depends on AWS crates — the hexagonal"; \

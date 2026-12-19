@@ -17,8 +17,7 @@ use aws_config::BehaviorVersion;
 use aws_config::SdkConfig;
 use cloudtrail_rs_aws::{S3ConfigSource, S3ObjectStore, SsmConfigSource, load_aws_config};
 use cloudtrail_rs_core::config::{
-    ConfigStore, ConfigUri, FileConfigSource, MetricsMode, Observability, Processing, RuleSet,
-    Settings,
+    ConfigStore, ConfigUri, FileConfigSource, MetricsMode, Observability, RuleSet, Settings,
 };
 use cloudtrail_rs_core::decode::sqs::SqsEventDecoder;
 use cloudtrail_rs_core::filter::Engine;
@@ -28,8 +27,12 @@ use cloudtrail_rs_core::ports::{ConfigSource, MetricsSink};
 use lambda_runtime::{LambdaEvent, service_fn};
 use serde_json::{Value, json};
 
-fn init_tracing() {
-    tracing_subscriber::fmt().json().with_target(false).init();
+fn init_tracing(filter: &str) {
+    tracing_subscriber::fmt()
+        .json()
+        .with_target(false)
+        .with_env_filter(filter)
+        .init();
 }
 
 /// Picks the `ConfigSource` adapter for `settings.rules.uri`'s scheme
@@ -40,7 +43,10 @@ fn build_config_source(
 ) -> anyhow::Result<Arc<dyn ConfigSource>> {
     Ok(match ConfigUri::parse(&settings.rules.uri)? {
         ConfigUri::Ssm { path } => Arc::new(SsmConfigSource::new(sdk_conf, path)),
-        ConfigUri::S3 { bucket, key } => Arc::new(S3ConfigSource::new(sdk_conf, bucket, key)),
+        ConfigUri::S3 { bucket, key } => Arc::new(
+            S3ConfigSource::new(sdk_conf, bucket, key)
+                .with_expected_owner(settings.rules.expected_bucket_owner.clone()),
+        ),
         ConfigUri::File { path } => Arc::new(FileConfigSource::new(path)),
     })
 }
@@ -53,11 +59,13 @@ fn build_sink(observability: &Observability) -> Arc<dyn MetricsSink> {
     }
 }
 
-/// Builds the `S3ObjectStore`, carrying `processing.multipart_part_bytes` through
-/// `S3ObjectStore::from_settings`. Extracted out of `main` so a test can prove
-/// this composition root passes the configured value through.
-fn build_store(conf: &SdkConfig, processing: &Processing) -> S3ObjectStore {
-    S3ObjectStore::from_settings(conf, processing)
+/// Builds the `S3ObjectStore` with the part size and expected bucket owners
+/// from `settings`. Extracted out of `main` so a test can prove the wiring.
+fn build_store(conf: &SdkConfig, settings: &Settings) -> S3ObjectStore {
+    S3ObjectStore::from_settings(conf, &settings.processing).with_expected_owners(
+        settings.source.expected_bucket_owner.clone(),
+        settings.destination.expected_bucket_owner.clone(),
+    )
 }
 
 /// The Lambda SQS partial-batch response: `failed_ack_ids` become
@@ -77,15 +85,19 @@ fn batch_response(outcome: &BatchOutcome) -> Value {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     // ---- INIT: once per container ----
-    init_tracing();
+    let settings = Settings::load().await;
+    init_tracing(&match &settings {
+        Ok(s) => s.observability.log_filter(),
+        Err(_) => Observability::default().log_filter(),
+    });
     tracing::info!(
         version = cloudtrail_rs_core::build_info::VERSION,
         git_sha = cloudtrail_rs_core::build_info::GIT_SHA,
         "cloudtrail-rs starting"
     );
-    let settings = Arc::new(Settings::load().await?);
+    let settings = Arc::new(settings?);
     let sdk_conf = load_aws_config(BehaviorVersion::latest()).await;
-    let store = Arc::new(build_store(&sdk_conf, &settings.processing));
+    let store = Arc::new(build_store(&sdk_conf, &settings));
     let decoder = Arc::new(SqsEventDecoder::new(settings.sqs.body_format));
     let cfg_src = build_config_source(&settings, &sdk_conf)?;
     let metrics = Arc::new(Metrics::default());
@@ -120,7 +132,7 @@ mod tests {
     use super::{batch_response, build_store};
     use aws_config::{BehaviorVersion, Region, SdkConfig};
     use cloudtrail_rs_aws::DEFAULT_MULTIPART_PART_BYTES;
-    use cloudtrail_rs_core::config::Processing;
+    use cloudtrail_rs_core::config::Settings;
     use cloudtrail_rs_core::pipeline::BatchOutcome;
     use serde_json::json;
 
@@ -137,16 +149,28 @@ mod tests {
     // actually builds, not just `S3ObjectStore::from_settings` in isolation.
 
     #[test]
-    fn build_store_wires_a_non_default_multipart_part_bytes_through() {
-        let processing = Processing {
-            multipart_part_bytes: 16 * 1024 * 1024,
-            ..Processing::default()
+    fn build_store_wires_part_size_and_expected_owners_through() {
+        let env = |k: &str| {
+            match k {
+                "CT_DEST_BUCKET" => Some("dest"),
+                "CT_RULES_URI" => Some("file:///rules.yaml"),
+                "CT_MULTIPART_PART_BYTES" => Some("16777216"),
+                "CT_SOURCE_EXPECTED_BUCKET_OWNER" => Some("111111111111"),
+                "CT_DEST_EXPECTED_BUCKET_OWNER" => Some("222222222222"),
+                _ => None,
+            }
+            .map(str::to_string)
         };
+        let settings = Settings::from_parts(None, &env).expect("valid settings");
 
-        let store = build_store(&test_sdk_config(), &processing);
+        let store = build_store(&test_sdk_config(), &settings);
 
         assert_eq!(store.multipart_part_bytes(), 16 * 1024 * 1024);
         assert_ne!(store.multipart_part_bytes(), DEFAULT_MULTIPART_PART_BYTES);
+        assert_eq!(
+            store.expected_owners(),
+            (Some("111111111111"), Some("222222222222"))
+        );
     }
 
     #[test]

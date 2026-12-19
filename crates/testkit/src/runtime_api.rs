@@ -273,6 +273,18 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+/// Runs `binary` with only `env` set and no Runtime API, so it exits right
+/// after cold start, and returns its stdout.
+pub fn cold_start_stdout(binary: &str, env: &[(&str, &str)]) -> String {
+    let output = Command::new(binary)
+        .env_clear()
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .expect("binary must spawn");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 /// The real `bootstrap` binary, running as a child process.
 ///
 /// Killed on drop, so a failing assertion can never leave a Lambda polling a

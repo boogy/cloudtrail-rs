@@ -11,7 +11,7 @@ use cloudtrail_rs_core::error::ConfigError;
 use cloudtrail_rs_core::model::VersionTag;
 use cloudtrail_rs_core::ports::ConfigSource;
 
-use crate::http_client::ring_http_client;
+use crate::http_client::{config_timeouts, ring_http_client};
 
 pub struct SsmConfigSource {
     client: Client,
@@ -23,6 +23,7 @@ impl SsmConfigSource {
     pub fn new(conf: &SdkConfig, name: impl Into<String>) -> Self {
         let ssm_conf = aws_sdk_ssm::config::Builder::from(conf)
             .http_client(ring_http_client())
+            .timeout_config(config_timeouts())
             .build();
         Self::from_client(Client::from_conf(ssm_conf), name)
     }

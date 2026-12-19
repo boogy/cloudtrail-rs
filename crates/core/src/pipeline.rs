@@ -19,7 +19,7 @@ use crate::filter::Engine;
 use crate::metrics::Metrics;
 use crate::model::{ObjectRef, PutMeta, SourceItem};
 use crate::ports::{EventDecoder, MetricsSink, ObjectStore};
-use crate::process::{DiscardStore, Outcome, buffer_run, stream_run};
+use crate::process::{DiscardStore, Outcome, RecordTally, buffer_run, stream_run};
 use futures_util::StreamExt;
 
 /// Metadata for every write this module performs, so the destination bucket is
@@ -197,6 +197,26 @@ impl Pipeline {
             }
 
             for object in &item.objects {
+                if !self.settings.source.bucket_allowed(&object.bucket) {
+                    self.metrics.add_objects_failed(1);
+                    tracing::error!(
+                        ack_id = ?item.ack_id,
+                        bucket = %object.bucket,
+                        key = %object.key,
+                        "source bucket is not in source.allowed_buckets; refusing the object"
+                    );
+                    let e = CoreError::Decode(DecodeError::InvalidPayload(format!(
+                        "source bucket {:?} is not in source.allowed_buckets",
+                        object.bucket
+                    )));
+                    if self.settings.behavior.partial_batch_failures && item.ack_id.is_some() {
+                        item_failed[item_idx] = true;
+                    } else {
+                        note_hard_error(&mut hard_error, item_idx, e);
+                    }
+                    continue;
+                }
+
                 if !self.key_allowed(&object.key) {
                     // Counted: a wrong include/exclude key regex otherwise
                     // looks identical in metrics to receiving no traffic at all.
@@ -440,6 +460,10 @@ impl Pipeline {
         dest_bucket: &str,
         dest_key: &str,
     ) -> Result<(), CoreError> {
+        if self.settings.behavior.dry_run {
+            self.metrics.add_objects_processed(1);
+            return Ok(());
+        }
         // First and only read of this object in this invocation, so it bills
         // its own `BytesIn`.
         if self
@@ -508,6 +532,22 @@ impl Pipeline {
         }
     }
 
+    /// `buffer_run` on the blocking pool, keeping CPU-bound decompression off the async workers.
+    async fn buffer_eval(
+        &self,
+        bytes: &Bytes,
+        engine: &Arc<Engine>,
+    ) -> Result<(Outcome, RecordTally), CoreError> {
+        let (bytes, engine, cfg) = (
+            bytes.clone(),
+            Arc::clone(engine),
+            self.settings.processing.clone(),
+        );
+        tokio::task::spawn_blocking(move || buffer_run(&bytes, &engine, &cfg))
+            .await
+            .map_err(|e| CoreError::Internal(format!("buffer_run task panicked: {e}")))?
+    }
+
     /// `behavior.dry_run` in buffer mode: every record is still evaluated so the
     /// counters report what would be filtered, but nothing is ever written.
     async fn process_dry_run(
@@ -521,7 +561,7 @@ impl Pipeline {
         else {
             return Ok(());
         };
-        let result = buffer_run(&bytes, engine, &self.settings.processing);
+        let result = self.buffer_eval(&bytes, engine).await;
 
         // The `ObjectTooLarge` stream retry counts its own bytes; billing here
         // too would report the preview ingesting the object twice.
@@ -620,7 +660,7 @@ impl Pipeline {
         else {
             return Ok(());
         };
-        let result = buffer_run(&bytes, engine, &self.settings.processing);
+        let result = self.buffer_eval(&bytes, engine).await;
 
         // Skipped for the one case `process_object` retries through
         // `process_stream`, which counts the bytes it reads itself.
@@ -776,10 +816,10 @@ impl Pipeline {
             error = %error,
             "object did not parse; copying it verbatim (behavior.on_parse_error is 'copy')"
         );
-        self.metrics.add_objects_copied_unparsed(1);
 
         if self.settings.behavior.dry_run {
             // Classified and counted, but a dry run writes nothing.
+            self.metrics.add_objects_copied_unparsed(1);
             self.metrics.add_objects_processed(1);
             return Ok(());
         }
@@ -804,6 +844,7 @@ impl Pipeline {
             }
         }
 
+        self.metrics.add_objects_copied_unparsed(1);
         self.metrics.add_objects_processed(1);
         Ok(())
     }
@@ -879,6 +920,7 @@ mod tests {
             destination: Destination {
                 bucket: "dest-bucket".to_string(),
                 key_prefix: String::new(),
+                expected_bucket_owner: None,
             },
             processing: Processing::default(),
             behavior: Behavior::default(),
@@ -990,6 +1032,39 @@ rules:
             0,
             "an excluded key must never be fetched"
         );
+    }
+
+    #[tokio::test]
+    async fn an_object_outside_source_allowed_buckets_is_refused_unread() {
+        let store = Arc::new(InMemoryStore::new());
+        store.seed(
+            "attacker-bucket",
+            "a.json.gz",
+            gzip_bytes(&cloudtrail_body(&["ConsoleLogin"])),
+        );
+        let metrics = Arc::new(Metrics::default());
+        let (config, _src) = config_store(no_op_rules(), metrics.clone());
+        let decoder = Arc::new(StubDecoder(vec![item(
+            None,
+            vec![object("attacker-bucket", "a.json.gz", None)],
+        )]));
+        let mut settings = base_settings();
+        settings.source.allowed_buckets = vec!["trail-bucket".to_string()];
+        let pipeline = Pipeline::new(
+            Arc::new(settings),
+            decoder,
+            store.clone(),
+            config,
+            metrics,
+            Arc::new(RecordingSink::new()),
+        );
+
+        pipeline
+            .handle(b"{}")
+            .await
+            .expect_err("a non-allowlisted source bucket must fail");
+        assert_eq!(store.read_calls(), 0);
+        assert!(!store.contains("dest-bucket", "a.json.gz"));
     }
 
     #[tokio::test]
@@ -1955,6 +2030,36 @@ rules:
     }
 
     #[tokio::test]
+    async fn a_failed_verbatim_copy_is_not_counted_as_copied() {
+        for size in [None, Some(9_000_000)] {
+            let inner = InMemoryStore::new();
+            inner.seed("src-bucket", "file.json.gz", b"not gzip".to_vec());
+            let metrics = Arc::new(Metrics::default());
+            let (config, _src) = config_store(no_op_rules(), metrics.clone());
+            let sink = Arc::new(RecordingSink::new());
+            let pipeline = Pipeline::new(
+                Arc::new(base_settings()),
+                Arc::new(StubDecoder(vec![item(
+                    None,
+                    vec![object("src-bucket", "file.json.gz", size)],
+                )])),
+                Arc::new(PutRejectingStore { inner }),
+                config,
+                metrics,
+                sink.clone(),
+            );
+
+            pipeline
+                .handle(b"{}")
+                .await
+                .expect_err("a rejected write must fail the object");
+            let snap = &sink.snapshots()[0];
+            assert_eq!(snap.objects_copied_unparsed, 0, "size {size:?}");
+            assert_eq!(snap.objects_failed, 1, "size {size:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn valid_gzip_that_is_not_json_is_copied_verbatim_in_buffer_mode() {
         let body = gzip_bytes(b"this is not JSON");
         let (store, _sink, result) =
@@ -2160,6 +2265,38 @@ rules:
             body.as_slice(),
             "fail-open passthrough must be byte-for-byte identical to the source, un-decompressed"
         );
+    }
+
+    #[tokio::test]
+    async fn dry_run_with_a_failed_rules_load_writes_nothing() {
+        let store = Arc::new(InMemoryStore::new());
+        store.seed("src-bucket", "file.json.gz", b"raw".to_vec());
+
+        let metrics = Arc::new(Metrics::default());
+        let (config, src) = config_store(no_op_rules(), metrics.clone());
+        src.fail_next_fetch();
+        let decoder = Arc::new(StubDecoder(vec![item(
+            None,
+            vec![object("src-bucket", "file.json.gz", None)],
+        )]));
+        let sink = Arc::new(RecordingSink::new());
+
+        let mut settings = base_settings();
+        settings.behavior.on_config_error = OnConfigError::Open;
+        settings.behavior.dry_run = true;
+
+        let pipeline = Pipeline::new(
+            Arc::new(settings),
+            decoder,
+            store.clone(),
+            config,
+            metrics,
+            sink.clone(),
+        );
+
+        pipeline.handle(b"{}").await.expect("open must not fail");
+        assert!(!store.contains("dest-bucket", "file.json.gz"));
+        assert_eq!(sink.snapshots()[0].bytes_out, 0);
     }
 
     #[tokio::test]
