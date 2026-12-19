@@ -14,7 +14,7 @@ use cloudtrail_rs_core::model::PutMeta;
 use cloudtrail_rs_core::ports::ObjectStore;
 use tokio::io::AsyncReadExt;
 
-use crate::http_client::ring_http_client;
+use crate::http_client::{ring_http_client, upload_timeouts};
 
 /// Default multipart part size, matching `processing.multipart_part_bytes`'s
 /// documented default. Override with `with_multipart_part_bytes`.
@@ -25,6 +25,10 @@ pub const DEFAULT_MULTIPART_PART_BYTES: usize = 8 * 1024 * 1024;
 /// target `u64::MAX` never overflows `usize`.
 fn checked_or_default<T: TryFrom<u64>>(v: u64, default: T) -> T {
     T::try_from(v).unwrap_or(default)
+}
+
+fn upload_override() -> aws_sdk_s3::config::Builder {
+    aws_sdk_s3::Config::builder().timeout_config(upload_timeouts())
 }
 
 pub struct S3ObjectStore {
@@ -182,6 +186,8 @@ impl ObjectStore for S3ObjectStore {
             .content_type(meta.content_type)
             .content_encoding(meta.content_encoding)
             .body(aws_smithy_types::byte_stream::ByteStream::from(body))
+            .customize()
+            .config_override(upload_override())
             .send()
             .await
             .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
@@ -241,6 +247,8 @@ impl ObjectStore for S3ObjectStore {
                     .set_parts(Some(parts))
                     .build(),
             )
+            .customize()
+            .config_override(upload_override())
             .send()
             .await
             .map(|_| ())
@@ -310,6 +318,8 @@ impl S3ObjectStore {
                 .upload_id(upload_id)
                 .part_number(part_number)
                 .body(ByteStream::from(buf))
+                .customize()
+                .config_override(upload_override())
                 .send()
                 .await
                 .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
@@ -747,5 +757,74 @@ mod tests {
 
         assert_eq!(put_rule.num_calls(), 1);
         assert_eq!(abort_rule.num_calls(), 1);
+    }
+
+    #[derive(Debug, Clone, Default)]
+    struct TimeoutRecorder(std::sync::Arc<std::sync::Mutex<Vec<Option<std::time::Duration>>>>);
+
+    impl aws_smithy_runtime_api::client::http::HttpClient for TimeoutRecorder {
+        fn http_connector(
+            &self,
+            settings: &aws_smithy_runtime_api::client::http::HttpConnectorSettings,
+            _: &aws_smithy_runtime_api::client::runtime_components::RuntimeComponents,
+        ) -> aws_smithy_runtime_api::client::http::SharedHttpConnector {
+            self.0.lock().unwrap().push(settings.read_timeout());
+            aws_smithy_runtime_api::client::http::SharedHttpConnector::new(RefusingConnector)
+        }
+    }
+
+    #[derive(Debug)]
+    struct RefusingConnector;
+
+    impl aws_smithy_runtime_api::client::http::HttpConnector for RefusingConnector {
+        fn call(
+            &self,
+            _: aws_smithy_runtime_api::client::orchestrator::HttpRequest,
+        ) -> aws_smithy_runtime_api::client::http::HttpConnectorFuture {
+            aws_smithy_runtime_api::client::http::HttpConnectorFuture::ready(Err(
+                aws_smithy_runtime_api::client::result::ConnectorError::user("refused".into()),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn uploads_get_a_longer_read_timeout_than_reads() {
+        let recorder = TimeoutRecorder::default();
+        let conf = aws_sdk_s3::Config::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .credentials_provider(aws_sdk_s3::config::Credentials::for_tests())
+            .retry_config(aws_sdk_s3::config::retry::RetryConfig::disabled())
+            .timeout_config(crate::http_client::data_timeouts())
+            .http_client(recorder.clone())
+            .build();
+        let store = S3ObjectStore::from_client(Client::from_conf(conf));
+        let last = || {
+            *recorder
+                .0
+                .lock()
+                .unwrap()
+                .last()
+                .expect("a request was sent")
+        };
+
+        store.get("b", "k").await.unwrap_err();
+        assert_eq!(last(), crate::http_client::data_timeouts().read_timeout());
+
+        let meta = PutMeta {
+            content_type: "application/json",
+            content_encoding: "gzip",
+        };
+        store
+            .put("b", "k", Bytes::from_static(b"x"), meta)
+            .await
+            .unwrap_err();
+        assert_eq!(last(), upload_timeouts().read_timeout());
+
+        store
+            .upload_parts("b", "k", "id", &mut &b"x"[..])
+            .await
+            .unwrap_err();
+        assert_eq!(last(), upload_timeouts().read_timeout());
     }
 }

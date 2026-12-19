@@ -13,8 +13,11 @@ use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Whole-operation cap for the small rules fetch, which runs during cold-start init.
-const CONFIG_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// The SDK's read timeout spans sending the request body, so uploads need a longer one.
+const UPLOAD_READ_TIMEOUT: Duration = Duration::from_secs(300);
+const CONFIG_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Cap across retries; must stay under Lambda's 10 s init limit.
+const CONFIG_OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Connect and read timeouts for every client. No operation timeout: a
 /// streamed object upload legitimately runs for minutes.
@@ -25,12 +28,21 @@ pub fn data_timeouts() -> TimeoutConfig {
         .build()
 }
 
-/// [`data_timeouts`] plus a short per-operation cap, for config fetches.
+/// Overrides [`data_timeouts`] on requests that carry or commit an upload.
+pub(crate) fn upload_timeouts() -> TimeoutConfig {
+    TimeoutConfig::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(UPLOAD_READ_TIMEOUT)
+        .build()
+}
+
+/// [`data_timeouts`] plus short attempt and operation caps, for config fetches.
 pub fn config_timeouts() -> TimeoutConfig {
     TimeoutConfig::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
-        .operation_attempt_timeout(CONFIG_OPERATION_TIMEOUT)
+        .operation_attempt_timeout(CONFIG_ATTEMPT_TIMEOUT)
+        .operation_timeout(CONFIG_OPERATION_TIMEOUT)
         .build()
 }
 

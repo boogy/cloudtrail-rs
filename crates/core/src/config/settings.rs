@@ -572,14 +572,20 @@ impl Document {
         apply(env, "CT_RULES_EXPECTED_BUCKET_OWNER", |v| {
             self.rules.expected_bucket_owner = Some(v)
         })?;
-        apply(env, "CT_SOURCE_BUCKETS", |v: String| {
-            self.source.allowed_buckets = v
+        if let Some(raw) = env("CT_SOURCE_BUCKETS") {
+            let buckets: Vec<String> = raw
                 .split(',')
                 .map(str::trim)
                 .filter(|b| !b.is_empty())
                 .map(str::to_string)
-                .collect()
-        })?;
+                .collect();
+            if buckets.is_empty() {
+                return Err(ConfigError::Parse(format!(
+                    "CT_SOURCE_BUCKETS={raw:?} names no bucket; unset it to allow any bucket"
+                )));
+            }
+            self.source.allowed_buckets = buckets;
+        }
         apply(env, "CT_SOURCE_INCLUDE_KEY_REGEX", |v| {
             self.source.include_key_regex = v
         })?;
@@ -921,6 +927,20 @@ mod tests {
             ]);
             Settings::from_parts(None, &|k| env.get(k).cloned())
                 .expect_err("a non-12-digit owner must be rejected");
+        }
+    }
+
+    #[test]
+    fn a_source_bucket_allowlist_naming_no_bucket_is_rejected() {
+        for blank in ["", "  ", " , ,"] {
+            let env = env_map(&[
+                ("CT_DEST_BUCKET", "b"),
+                ("CT_RULES_URI", "file:///r.yaml"),
+                ("CT_SOURCE_BUCKETS", blank),
+            ]);
+            let err = Settings::from_parts(None, &|k| env.get(k).cloned())
+                .expect_err("a blank allowlist must not mean any bucket");
+            assert!(err.to_string().contains("CT_SOURCE_BUCKETS"), "{err}");
         }
     }
 

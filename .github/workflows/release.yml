@@ -14,7 +14,7 @@ concurrency:
 jobs:
   # ---------------------------------------------------------------------------
   # SINGLE SOURCE OF TRUTH for the Lambda module set. Every downstream job — the
-  # build loop, the image matrix, the scan matrix — derives its list from here.
+  # build loop, the image matrix — derives its list from here.
   # Add or remove a module in `modules` below and it flows through the entire
   # release with no other edits.
   #   modules_list -> space-separated, for shell `for` loops
@@ -249,8 +249,8 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # One multi-arch container image per Lambda module. buildx stitches the two
-  # arches from the pre-built binaries via a COPY-only Dockerfile (no QEMU),
-  # pushes to GHCR + Docker Hub, and cosign signs the manifest by digest.
+  # arches from the pre-built binaries via a COPY-only Dockerfile (no QEMU).
+  # Trivy must pass before anything is pushed to GHCR + Docker Hub or signed.
   # ---------------------------------------------------------------------------
   images:
     name: Image ${{ matrix.module }}
@@ -318,6 +318,32 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # One Trivy step below per arch; a new arch must get its own.
+      - name: Build scan candidates
+        run: |
+          set -euo pipefail
+          [ "${{ steps.ctx.outputs.platforms }}" = "linux/amd64,linux/arm64" ]
+          for arch in amd64 arm64; do
+            docker buildx build --load --provenance=false \
+              --platform "linux/$arch" -t "scan:$arch" ctx
+          done
+
+      - name: Trivy scan (amd64)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan:amd64
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Trivy scan (arm64)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan:arm64
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -359,70 +385,14 @@ jobs:
           cosign sign --yes "${{ steps.ctx.outputs.ghcr_image }}@${DIGEST}"
           cosign sign --yes "${{ steps.ctx.outputs.dockerhub_image }}@${DIGEST}"
 
-  # ---------------------------------------------------------------------------
-  # Trivy-scan each published module image; fail on fixable HIGH/CRITICAL.
-  # ---------------------------------------------------------------------------
-  scan:
-    name: Scan images
-    needs: [setup, images]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ${{ fromJSON(needs.setup.outputs.modules_json) }}
-    steps:
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Resolve image ref
-        id: ref
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          owner="${{ github.repository_owner }}"
-          echo "image=ghcr.io/${owner,,}/cloudtrail-rs:lambda-${{ matrix.module }}-${version}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Wait for image to be pullable
-        run: |
-          for i in $(seq 1 10); do
-            if docker pull "${{ steps.ref.outputs.image }}"; then
-              exit 0
-            fi
-            echo "image not ready yet (attempt $i), retrying in 15s..."
-            sleep 15
-          done
-          echo "image never became pullable: ${{ steps.ref.outputs.image }}"
-          exit 1
-
-      - name: Trivy image scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ steps.ref.outputs.image }}
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-          ignore-unfixed: true
-
       - name: Summary
-        if: always()
+        env:
+          IMAGE: ${{ steps.ctx.outputs.ghcr_image }}@${{ steps.build.outputs.digest }}
         run: |
           {
-            echo "### lambda-${{ matrix.module }} — ${{ steps.ref.outputs.version }}"
+            echo "### lambda-${{ matrix.module }} — ${GITHUB_REF_NAME#v}"
             echo ""
-            echo "Image: \`${{ steps.ref.outputs.image }}\`"
-            echo ""
-            echo "Deploy to Lambda (container image):"
-            echo '```sh'
-            echo "aws lambda update-function-code \\"
-            echo "  --function-name my-lambda-${{ matrix.module }} \\"
-            echo "  --image-uri ${{ steps.ref.outputs.image }}"
-            echo '```'
+            echo "Image: \`$IMAGE\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------

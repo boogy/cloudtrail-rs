@@ -169,12 +169,9 @@ struct SrcObject {
 /// `processing.*`, `source.*` (via [`KeyFilter`]), `behavior.dry_run` and
 /// `behavior.on_unrecognized_object` / `behavior.on_parse_error` /
 /// `behavior.on_object_too_large` — the settings that change what a backfill
-/// selects and writes.
+/// selects and writes — plus the three `expected_bucket_owner` checks.
 ///
-/// The rest is Lambda-only and ignored: `destination.*` and `rules.*` are the
-/// `dest` and `--rules` arguments, and `sqs.*`, `behavior.on_config_error`,
-/// `partial_batch_failures`, `on_missing_object` and `observability.*` have no
-/// event source or batch to apply to.
+/// The rest is ignored; `docs/cli.md` lists it.
 struct FilterConfig {
     processing: Processing,
     keys: KeyFilter,
@@ -182,6 +179,9 @@ struct FilterConfig {
     on_unrecognized: OnUnrecognizedObject,
     on_parse_error: OnParseError,
     on_object_too_large: OnObjectTooLarge,
+    source_owner: Option<String>,
+    dest_owner: Option<String>,
+    rules_owner: Option<String>,
 }
 
 impl FilterConfig {
@@ -190,15 +190,23 @@ impl FilterConfig {
     /// come from the same `Default` impls rather than `from_parts`, which
     /// requires a `destination.bucket` a CLI run has no use for.
     fn resolve(path: Option<&Path>) -> anyhow::Result<Self> {
-        let (source, processing, behavior) = match path {
+        let (source, processing, behavior, dest_owner, rules_owner) = match path {
             Some(p) => {
                 let s = load_and_validate_settings(Some(p))?;
-                (s.source, s.processing, s.behavior)
+                (
+                    s.source,
+                    s.processing,
+                    s.behavior,
+                    s.destination.expected_bucket_owner,
+                    s.rules.expected_bucket_owner,
+                )
             }
             None => (
                 Source::default(),
                 Processing::default(),
                 Behavior::default(),
+                None,
+                None,
             ),
         };
         Ok(Self {
@@ -208,6 +216,9 @@ impl FilterConfig {
             on_unrecognized: behavior.on_unrecognized_object,
             on_parse_error: behavior.on_parse_error,
             on_object_too_large: behavior.on_object_too_large,
+            source_owner: source.expected_bucket_owner,
+            dest_owner,
+            rules_owner,
         })
     }
 
@@ -335,7 +346,7 @@ impl ObjectStore for LocalObjectStore {
 /// Resolves a rules `uri` to raw bytes. A bare path with no `scheme://` is read
 /// off disk; otherwise the URI is dispatched to the matching `ConfigSource`,
 /// with AWS credentials resolved lazily so a local invocation never pays for it.
-async fn load_rules_bytes(uri: &str) -> anyhow::Result<Vec<u8>> {
+async fn load_rules_bytes(uri: &str, expected_owner: Option<String>) -> anyhow::Result<Vec<u8>> {
     if !uri.contains("://") {
         return std::fs::read(uri).with_context(|| format!("failed to read {uri:?}"));
     }
@@ -345,7 +356,8 @@ async fn load_rules_bytes(uri: &str) -> anyhow::Result<Vec<u8>> {
         }
         ConfigUri::S3 { bucket, key } => {
             let conf = load_aws_config(BehaviorVersion::latest()).await;
-            let source = S3ConfigSource::new(&conf, bucket, key);
+            let source =
+                S3ConfigSource::new(&conf, bucket, key).with_expected_owner(expected_owner);
             let (bytes, _version) = source.fetch().await?;
             Ok(bytes)
         }
@@ -360,8 +372,11 @@ async fn load_rules_bytes(uri: &str) -> anyhow::Result<Vec<u8>> {
 
 /// Builds an `Engine` from a rules `uri`, along with the `RuleSet` it consumed —
 /// `validate` needs the original rule data to explain each `always_rules()` entry.
-async fn load_engine(uri: &str) -> anyhow::Result<(Engine, RuleSet)> {
-    let bytes = load_rules_bytes(uri).await?;
+async fn load_engine(
+    uri: &str,
+    expected_owner: Option<String>,
+) -> anyhow::Result<(Engine, RuleSet)> {
+    let bytes = load_rules_bytes(uri, expected_owner).await?;
     let rule_set = RuleSet::parse(&bytes)?;
     let engine = Engine::new(rule_set.clone())?;
     Ok((engine, rule_set))
@@ -384,7 +399,7 @@ fn explain_always_rule(rule_set: &RuleSet, rule_idx: usize) -> String {
 }
 
 async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()> {
-    let (engine, rule_set) = load_engine(uri).await?;
+    let (engine, rule_set) = load_engine(uri, None).await?;
 
     let rule_count = rule_set.rules.len();
     let pattern_count: usize = rule_set.rules.iter().map(|r| r.matches.len()).sum();
@@ -432,7 +447,7 @@ struct Sample {
 }
 
 async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
-    let (engine, _rule_set) = load_engine(rules_uri).await?;
+    let (engine, _rule_set) = load_engine(rules_uri, None).await?;
 
     let gz_bytes =
         std::fs::read(sample_path).with_context(|| format!("failed to read {sample_path:?}"))?;
@@ -571,10 +586,17 @@ async fn enumerate(
 
 /// Builds one S3 client (credential chain resolved once) if either side is
 /// S3; a purely local run never touches AWS.
-async fn build_s3_if_needed(src: &Location, dst: &Location) -> Option<S3ObjectStore> {
+async fn build_s3_if_needed(
+    src: &Location,
+    dst: &Location,
+    cfg: &FilterConfig,
+) -> Option<S3ObjectStore> {
     if src.is_s3() || dst.is_s3() {
         let conf = load_aws_config(BehaviorVersion::latest()).await;
-        Some(S3ObjectStore::new(&conf))
+        Some(
+            S3ObjectStore::new(&conf)
+                .with_expected_owners(cfg.source_owner.clone(), cfg.dest_owner.clone()),
+        )
     } else {
         None
     }
@@ -1014,12 +1036,12 @@ async fn cmd_filter(
     rules_uri: &str,
     settings_path: Option<&Path>,
 ) -> anyhow::Result<()> {
-    let (engine, _rule_set) = load_engine(rules_uri).await?;
     let cfg = FilterConfig::resolve(settings_path)?;
+    let (engine, _rule_set) = load_engine(rules_uri, cfg.rules_owner.clone()).await?;
 
     let src = Location::parse(source)?;
     let dst = Location::parse(dest)?;
-    let s3 = build_s3_if_needed(&src, &dst).await;
+    let s3 = build_s3_if_needed(&src, &dst, &cfg).await;
 
     // Single local file → filter exactly that object to `dest`. The key
     // filter deliberately does not apply: the operator named this file.
@@ -1234,6 +1256,29 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn filter_settings_carry_the_expected_bucket_owners_to_s3() {
+        let path = std::env::temp_dir().join(format!("ct-owners-{}.yaml", std::process::id()));
+        std::fs::write(
+            &path,
+            "source:\n  expected_bucket_owner: \"111122223333\"\n\
+             destination:\n  bucket: b\n  expected_bucket_owner: \"444455556666\"\n\
+             rules:\n  uri: file:///r.yaml\n  expected_bucket_owner: \"777788889999\"\n",
+        )
+        .unwrap();
+        let cfg = FilterConfig::resolve(Some(&path)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(cfg.rules_owner.as_deref(), Some("777788889999"));
+        let src = Location::parse("s3://src/p").unwrap();
+        let dst = Location::parse("s3://dst/p").unwrap();
+        let store = build_s3_if_needed(&src, &dst, &cfg).await.unwrap();
+        assert_eq!(
+            store.expected_owners(),
+            (Some("111122223333"), Some("444455556666"))
+        );
+    }
 
     #[test]
     fn batch_dest_key_rejects_parent_dir_escape() {

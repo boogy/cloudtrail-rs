@@ -115,10 +115,11 @@ Pass the deployment's settings document and a backfill selects and processes exa
 | `behavior.on_unrecognized_object`   | `copy` (default) \| `skip` \| `error` for an object with no `Records` array.                                                                                                                                                                       |
 | `behavior.on_parse_error`           | `copy` (default) \| `error` for an object whose bytes will not parse at all — bad gzip, truncated, or not JSON. `copy` forwards it verbatim so nothing is lost to a parse failure.                                                                 |
 | `behavior.on_object_too_large`      | `stream` (default) \| `error` for an object whose body exceeds `processing.max_object_bytes`. `stream` re-runs it through stream mode, which has no size cap and filters it normally.                                                              |
+| `{source,destination,rules}.expected_bucket_owner` | Sent as `ExpectedBucketOwner` on S3 requests for `source`, `dest` and an `s3://` `--rules`. S3 rejects the request if another account owns the bucket. |
 
-Ignored, because the command line already says it or there is no Lambda around it: `destination.*` (`dest` is the destination), `rules.*` (`--rules` is), `sqs.*`, `behavior.on_config_error`, `behavior.partial_batch_failures`, `behavior.on_missing_object`, `observability.*`.
+Ignored, because the command line already says it or there is no Lambda around it: the rest of `destination.*` (`dest` is the destination) and `rules.*` (`--rules` is), `sqs.*`, `behavior.on_config_error`, `behavior.partial_batch_failures`, `behavior.on_missing_object`, `observability.*`.
 
-The document goes through the same `Settings::from_parts` validation `validate-settings` and the Lambdas run, `CT_*` overrides included.
+The document goes through the same `Settings::from_parts` validation `validate-settings` and the Lambdas run, `CT_*` overrides included. So `destination.bucket` and `rules.uri` must be set even though `filter` does not use their values.
 
 ### Failures
 

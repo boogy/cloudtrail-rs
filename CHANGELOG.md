@@ -10,15 +10,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **BREAKING: `rules.uri` has no default and is required** (settings file or `CT_RULES_URI`). The old default, `s3://sec-config/cloudtrail/rules.yaml`, named a bucket anyone could register; a deployment that forgot the setting would load exclusion rules from it.
 - **`ExpectedBucketOwner` on every S3 call**, opt-in per side: `source.expected_bucket_owner`, `destination.expected_bucket_owner`, `rules.expected_bucket_owner` (`CT_SOURCE_EXPECTED_BUCKET_OWNER`, `CT_DEST_EXPECTED_BUCKET_OWNER`, `CT_RULES_EXPECTED_BUCKET_OWNER`). S3 rejects a request to a bucket another account owns. Values must be 12-digit account ids.
-- **Source bucket allowlist**: `source.allowed_buckets` / `CT_SOURCE_BUCKETS`. An event naming any other bucket fails that object without reading it. Empty (the default) allows any bucket.
+- **Source bucket allowlist**: `source.allowed_buckets` / `CT_SOURCE_BUCKETS`. An event naming any other bucket fails that object without reading it. Empty (the default) allows any bucket; a `CT_SOURCE_BUCKETS` that is set but names no bucket is an error.
 - **The EventBridge decoder requires `source: "aws.s3"`.** `PutEvents` cannot forge an `aws.*` source, so a custom event shaped like an S3 notification is now a decode error instead of a read of the bucket it names.
+- **`cli filter --settings` honours the three `expected_bucket_owner` settings** for `source`, `dest` and an `s3://` `--rules`.
+- **Release images are scanned before they are published.** Trivy ran after the images were pushed, tagged `-latest` and signed; it now gates all three, on both architectures.
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
 
 ### Changed
 
-- **SDK timeouts.** S3 data clients: 5 s connect, 30 s read. Config clients (S3/SSM rules): the same plus a 5 s attempt timeout. A stalled connection now fails the attempt instead of consuming the Lambda deadline.
-- **A failed rules refresh backs off.** `ConfigStore` retries an expired-but-failing source after `min(ttl, 10 s)` instead of on every call, and logs each failure.
-- **Buffer mode runs on the blocking pool** (`spawn_blocking`), so decompression and evaluation no longer stall the async workers when `object_concurrency > 1`.
+- **SDK timeouts.** S3 data clients: 5 s connect, 30 s read (300 s for uploads, whose read timeout also covers sending the body). Config clients (S3/SSM rules): 3 s per attempt, 8 s across retries. A stalled connection now fails the attempt instead of consuming the Lambda deadline.
+- **A failed rules refresh backs off.** `ConfigStore` retries an expired-but-failing source after `min(ttl, 10 s)`, or `min(ttl, 1 s)` while no ruleset has ever loaded, instead of on every call, and logs each failure.
+- **Buffer mode runs on the blocking pool** (`spawn_blocking`), so decompression and evaluation no longer stall the async workers when `object_concurrency > 1`. Objects can now be filtered at the same time, so their buffers overlap in memory more often; the worst case in the docs is unchanged.
 - **`cli validate` warns about rules with only negated/`absent` conditions**; such a rule can drop nearly every record.
 - Dependencies refreshed (`cargo update`); GitHub Action pins and the distroless base digest moved to their latest releases.
 
