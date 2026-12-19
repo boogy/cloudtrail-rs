@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A release tag must point at a commit on `main`.**
 - **`cli filter --settings` honours `source.allowed_buckets`** for an `s3://` source.
 - The MiniStack test image is pinned by digest.
+- **A blank or space-padded `source.allowed_buckets` entry in the settings file is an error**, as it already was for `CT_SOURCE_BUCKETS`.
+- **Image verification pins the exact release workflow and tag.** The documented `cosign verify` accepted a signature from any workflow in the repository.
+- **Archives are attested before the GitHub Release is created**, so a failed attestation blocks publishing.
+- CI and the Makefile build with `--locked`; a stale `Cargo.lock` used to pass CI and fail at release time.
+- The example settings use placeholder bucket names that nobody can register.
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
 
 ### Changed
@@ -27,17 +32,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Buffer mode runs on the blocking pool** (`spawn_blocking`), so decompression and evaluation no longer stall the async workers when `object_concurrency > 1`. Objects can now be filtered at the same time, so their buffers overlap in memory more often; the worst case in the docs is unchanged.
 - **`cli validate` warns about rules with only negated/`absent` conditions**; such a rule can drop nearly every record.
 - **BREAKING: an unknown `observability.log_level` / `CT_LOG_LEVEL` is an error.** Accepted: `trace`, `debug`, `info`, `warn`, `error`, in any case.
+- **BREAKING: a `rules.uri` without a supported scheme fails settings validation**, instead of every cold start. This includes `cli filter --settings`.
+- **`cli validate-settings` prints the security controls**: `allowed_buckets`, the three `expected_bucket_owner` values, `dry_run` and `on_config_error`.
+- A failed multipart abort is logged.
 - Dependencies refreshed (`cargo update`); GitHub Action pins and the distroless base digest moved to their latest releases.
 
 ### Fixed
 
 - **Container images start.** `/bootstrap` was published without the executable bit, because workflow artifacts drop file modes. The release now also starts each amd64 image before publishing.
+- **Buffer mode no longer accepts a top-level JSON array as an envelope.** `[[…]]` was filtered in buffer mode and unrecognized in stream mode; both now treat it as unrecognized.
+- **`ObjectsCopiedUnparsed` counts only completed copies.** A failed write was counted, then counted again on redelivery.
+- `cli filter --settings` honours `processing.multipart_part_bytes`.
 - **`observability.log_level` / `CT_LOG_LEVEL` takes effect.** It was parsed and ignored. `debug` and `trace` apply to this project's code only.
 
 ### Documentation
 
 - IAM policies: removed actions that do not exist, added `s3:ListBucket` (without it `on_missing_object: skip` never applies) and the KMS grants.
 - Container deployment: Lambda needs a single-architecture image in ECR, not the multi-arch GHCR one.
+- `lambda-sns` and `lambda-eventbridge` need an on-failure destination too; only SQS keeps a failed event.
+- Recommended an `AbortIncompleteMultipartUpload` lifecycle rule on the destination bucket.
+- Images are signed but not attested; only release archives are. The README said otherwise.
 - `SETTINGS_URI` supports only `file://`; `s3://` and `ssm://` never worked.
 - Source builds use the `dist` profile; `--release` is an unoptimized CI profile.
 - The settings example said a dry run forwards everything; it writes nothing. Removed the CLI container image, which is not published.

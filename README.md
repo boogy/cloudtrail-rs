@@ -31,7 +31,7 @@ flowchart LR
 | 🌊 **Streaming or buffered**  | Constant-memory streaming with S3 multipart for large objects, in-memory buffering for small ones, `auto` by size.                                                                                                      |
 | 🔎 **Indexed rules**          | Rules are indexed by `eventSource` and `eventName` literals, so a record only checks the rules that could apply to it — per-record cost stays low even with a large ruleset.                                            |
 | 📊 **Alarmable metrics**      | Every invocation emits a snapshot, success or failure, with two reconciliation identities (`RecordsIn == RecordsKept + RecordsDropped`, `sum(RuleDrops) == RecordsDropped`) so a silent drop cannot stay silent.        |
-| 🔒 **Minimal, signed images** | Distroless static images (<10 MB), cosign-signed, with build-provenance attestation.                                                                                                                                    |
+| 🔒 **Minimal, signed images** | Distroless static images (<10 MB), cosign-signed. Release archives carry build-provenance attestations.                                                                                                                                  |
 
 ## How it works
 

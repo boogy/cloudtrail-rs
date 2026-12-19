@@ -816,10 +816,10 @@ impl Pipeline {
             error = %error,
             "object did not parse; copying it verbatim (behavior.on_parse_error is 'copy')"
         );
-        self.metrics.add_objects_copied_unparsed(1);
 
         if self.settings.behavior.dry_run {
             // Classified and counted, but a dry run writes nothing.
+            self.metrics.add_objects_copied_unparsed(1);
             self.metrics.add_objects_processed(1);
             return Ok(());
         }
@@ -844,6 +844,7 @@ impl Pipeline {
             }
         }
 
+        self.metrics.add_objects_copied_unparsed(1);
         self.metrics.add_objects_processed(1);
         Ok(())
     }
@@ -2026,6 +2027,36 @@ rules:
         assert_eq!(snap.objects_failed, 0);
         assert_eq!(snap.records_in, 0);
         assert_eq!(snap.bytes_out, body.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn a_failed_verbatim_copy_is_not_counted_as_copied() {
+        for size in [None, Some(9_000_000)] {
+            let inner = InMemoryStore::new();
+            inner.seed("src-bucket", "file.json.gz", b"not gzip".to_vec());
+            let metrics = Arc::new(Metrics::default());
+            let (config, _src) = config_store(no_op_rules(), metrics.clone());
+            let sink = Arc::new(RecordingSink::new());
+            let pipeline = Pipeline::new(
+                Arc::new(base_settings()),
+                Arc::new(StubDecoder(vec![item(
+                    None,
+                    vec![object("src-bucket", "file.json.gz", size)],
+                )])),
+                Arc::new(PutRejectingStore { inner }),
+                config,
+                metrics,
+                sink.clone(),
+            );
+
+            pipeline
+                .handle(b"{}")
+                .await
+                .expect_err("a rejected write must fail the object");
+            let snap = &sink.snapshots()[0];
+            assert_eq!(snap.objects_copied_unparsed, 0, "size {size:?}");
+            assert_eq!(snap.objects_failed, 1, "size {size:?}");
+        }
     }
 
     #[tokio::test]

@@ -593,10 +593,12 @@ async fn build_s3_if_needed(
 ) -> Option<S3ObjectStore> {
     if src.is_s3() || dst.is_s3() {
         let conf = load_aws_config(BehaviorVersion::latest()).await;
-        Some(S3ObjectStore::new(&conf).with_expected_owners(
-            cfg.source.expected_bucket_owner.clone(),
-            cfg.dest_owner.clone(),
-        ))
+        Some(
+            S3ObjectStore::from_settings(&conf, &cfg.processing).with_expected_owners(
+                cfg.source.expected_bucket_owner.clone(),
+                cfg.dest_owner.clone(),
+            ),
+        )
     } else {
         None
     }
@@ -968,14 +970,15 @@ impl Filterer {
             "  note: {src_key} did not parse ({error}); copying it verbatim \
              (behavior.on_parse_error is \"copy\")"
         );
-        self.metrics.add_objects_copied_unparsed(1);
         if dry_run {
+            self.metrics.add_objects_copied_unparsed(1);
             return Ok(ObjectOutcome::DryRun);
         }
         let at = match bytes {
             Some(b) => self.put(dst_key, b).await?,
             None => self.stream_copy(src_key, dst_key).await?,
         };
+        self.metrics.add_objects_copied_unparsed(1);
         Ok(ObjectOutcome::Copied(at, CopyReason::Unparsed))
     }
 
@@ -1216,6 +1219,14 @@ fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         settings.processing.gzip_chunks
     );
     println!(
+        "  behavior.dry_run:                  {}",
+        settings.behavior.dry_run
+    );
+    println!(
+        "  behavior.on_config_error:          {:?}",
+        settings.behavior.on_config_error
+    );
+    println!(
         "  behavior.on_parse_error:           {:?}",
         settings.behavior.on_parse_error
     );
@@ -1230,6 +1241,28 @@ fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
     println!(
         "  rules.uri:                         {}",
         settings.rules.uri
+    );
+    let buckets = &settings.source.allowed_buckets;
+    println!(
+        "  source.allowed_buckets:            {}",
+        if buckets.is_empty() {
+            "any bucket".to_string()
+        } else {
+            buckets.join(", ")
+        }
+    );
+    let owner = |o: &Option<String>| o.clone().unwrap_or_else(|| "not checked".to_string());
+    println!(
+        "  source.expected_bucket_owner:      {}",
+        owner(&settings.source.expected_bucket_owner)
+    );
+    println!(
+        "  destination.expected_bucket_owner: {}",
+        owner(&settings.destination.expected_bucket_owner)
+    );
+    println!(
+        "  rules.expected_bucket_owner:       {}",
+        owner(&settings.rules.expected_bucket_owner)
     );
 
     Ok(())

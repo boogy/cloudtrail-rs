@@ -3,11 +3,11 @@ source:
   include_key_regex: "\\.json\\.gz$"
   exclude_key_regex: "(/CloudTrail-Digest/|/CloudTrail-Insight/|/$)"
   allowed_buckets: [] # [] => any bucket; set to your trail bucket(s)
-  expected_bucket_owner: null # 12-digit account id
+  expected_bucket_owner: null # set in production: 12-digit account id
 destination:
-  bucket: ct-siem-sync # required (or CT_DEST_BUCKET)
+  bucket: YOUR-DESTINATION-BUCKET # required (or CT_DEST_BUCKET)
   key_prefix: "" # "" => key identical to source
-  expected_bucket_owner: null # 12-digit account id
+  expected_bucket_owner: null # set in production: 12-digit account id
 processing:
   mode: auto # auto | buffer | stream
   stream_threshold_bytes: 8388608
@@ -27,9 +27,9 @@ behavior:
 sqs:
   body_format: auto # auto | s3 | sns — set explicitly to skip the sniff
 rules:
-  uri: s3://sec-config/cloudtrail/rules.yaml # required (or CT_RULES_URI)
+  uri: s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml # required (or CT_RULES_URI)
   ttl_seconds: 300
-  expected_bucket_owner: null # 12-digit account id, s3:// only
+  expected_bucket_owner: null # set in production: 12-digit account id, s3:// only
 observability:
   metrics: emf # emf | none
   namespace: cloudtrail-rs

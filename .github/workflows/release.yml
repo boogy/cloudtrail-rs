@@ -302,12 +302,20 @@ jobs:
           # --output-certificate flags are ignored and a single --bundle (sig + cert)
           # is written instead. Verify with:
           #   cosign verify-blob --bundle checksums.txt.cosign.bundle \
-          #     --certificate-identity-regexp '^https://github.com/<owner>/cloudtrail-rs/' \
+          #     --certificate-identity https://github.com/<owner>/cloudtrail-rs/.github/workflows/release.yml@refs/tags/<tag> \
           #     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
           #     checksums.txt
           cosign sign-blob \
             --bundle=checksums.txt.cosign.bundle \
             --yes checksums.txt
+
+      - name: Attest build provenance for archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/checksums.txt
 
       # generate_release_notes builds GitHub's auto changelog (merged PRs since the
       # previous tag, new contributors, a Full Changelog compare link) — the
@@ -321,14 +329,6 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: dist/*
-
-      - name: Attest build provenance for archives
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            dist/*.zip
-            dist/*.tar.gz
-            dist/checksums.txt
 
   # ---------------------------------------------------------------------------
   # One multi-arch container image per Lambda module. buildx stitches the two

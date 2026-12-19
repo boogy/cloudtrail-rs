@@ -263,10 +263,9 @@ impl ObjectStore for S3ObjectStore {
 }
 
 impl S3ObjectStore {
-    /// Best-effort abort: whatever the caller does next is what surfaces,
-    /// regardless of whether the abort itself succeeds.
+    /// Best-effort abort: a failure is logged, never returned.
     async fn abort_upload(&self, b: &str, k: &str, upload_id: &str) {
-        let _ = self
+        let result = self
             .client
             .abort_multipart_upload()
             .bucket(b)
@@ -275,6 +274,15 @@ impl S3ObjectStore {
             .upload_id(upload_id)
             .send()
             .await;
+        if let Err(e) = result {
+            tracing::warn!(
+                bucket = b,
+                key = k,
+                upload_id,
+                error = %DisplayErrorContext(e),
+                "failed to abort multipart upload; its parts stay billed until a lifecycle rule removes them"
+            );
+        }
     }
 
     /// Reads `body` in `multipart_part_bytes`-sized chunks, uploading each as

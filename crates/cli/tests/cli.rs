@@ -389,6 +389,9 @@ fn validate_settings_accepts_a_valid_file() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("file-bucket"));
+    for unset_control in ["any bucket", "not checked"] {
+        assert!(stdout.contains(unset_control), "stdout: {stdout}");
+    }
 
     std::fs::remove_file(&path).unwrap();
 }

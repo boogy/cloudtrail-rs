@@ -7,6 +7,7 @@
 use regex::{Regex, RegexBuilder};
 
 use crate::config::rules::REGEX_SIZE_LIMIT;
+use crate::config::uri::ConfigUri;
 use crate::error::ConfigError;
 
 /// S3's hard minimum for a non-final multipart part. A smaller
@@ -672,6 +673,20 @@ impl Document {
                     .to_string(),
             ));
         }
+        ConfigUri::parse(&self.rules.uri)
+            .map_err(|e| ConfigError::Parse(format!("rules.uri: {e}")))?;
+
+        if let Some(b) = self
+            .source
+            .allowed_buckets
+            .iter()
+            .find(|b| b.is_empty() || b.trim() != b.as_str())
+        {
+            return Err(ConfigError::Parse(format!(
+                "source.allowed_buckets entry {b:?} is blank or padded with spaces: it matches \
+                 no bucket"
+            )));
+        }
 
         if !LOG_LEVELS
             .iter()
@@ -856,7 +871,7 @@ mod tests {
             settings.source.exclude_key_regex,
             r"(/CloudTrail-Digest/|/CloudTrail-Insight/|/$)"
         );
-        assert_eq!(settings.destination.bucket, "ct-siem-sync");
+        assert_eq!(settings.destination.bucket, "YOUR-DESTINATION-BUCKET");
         assert_eq!(settings.destination.key_prefix, "");
         assert_eq!(settings.processing.mode, ProcessingMode::Auto);
         assert_eq!(settings.processing.stream_threshold_bytes, 8_388_608);
@@ -879,7 +894,10 @@ mod tests {
         );
         assert!(settings.behavior.partial_batch_failures);
         assert_eq!(settings.sqs.body_format, SqsBodyFormat::Auto);
-        assert_eq!(settings.rules.uri, "s3://sec-config/cloudtrail/rules.yaml");
+        assert_eq!(
+            settings.rules.uri,
+            "s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml"
+        );
         assert_eq!(settings.rules.ttl_seconds, 300);
         assert_eq!(settings.observability.metrics, MetricsMode::Emf);
         assert_eq!(settings.observability.namespace, "cloudtrail-rs");
@@ -963,6 +981,32 @@ mod tests {
             let err = Settings::from_parts(None, &|k| env.get(k).cloned())
                 .expect_err("a blank allowlist must not mean any bucket");
             assert!(err.to_string().contains("CT_SOURCE_BUCKETS"), "{err}");
+        }
+    }
+
+    #[test]
+    fn blank_or_padded_allowed_buckets_in_the_file_are_rejected() {
+        for entry in ["", " ", " trail-a", "trail-a "] {
+            let yaml = format!(
+                "version: 1\nsource:\n  allowed_buckets: [\"{entry}\"]\ndestination:\n  bucket: b\nrules:\n  uri: file:///r.yaml\n"
+            );
+            let err = Settings::from_parts(Some(yaml.as_bytes()), &no_env)
+                .expect_err("an entry that matches no bucket must be rejected");
+            assert!(err.to_string().contains("allowed_buckets"), "{err}");
+        }
+    }
+
+    #[test]
+    fn rules_uri_without_a_supported_scheme_is_rejected() {
+        for uri in [
+            "rules.yaml",
+            "https://example.com/r.yaml",
+            "s3://bucket-only",
+        ] {
+            let env = env_map(&[("CT_DEST_BUCKET", "b"), ("CT_RULES_URI", uri)]);
+            let err = Settings::from_parts(None, &|k| env.get(k).cloned())
+                .expect_err("an unloadable rules.uri must fail validation");
+            assert!(err.to_string().contains("rules.uri"), "{err}");
         }
     }
 

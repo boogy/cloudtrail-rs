@@ -59,10 +59,16 @@ cloudtrail-rs validate-settings examples/settings.example.yaml
 #   processing.gzip_level:             6
 #   processing.object_concurrency:     1
 #   processing.gzip_chunks:            1
+#   behavior.dry_run:                  false
+#   behavior.on_config_error:          Open
 #   behavior.on_parse_error:           Copy
 #   behavior.on_object_too_large:      Stream
-#   destination.bucket:                ct-siem-sync
-#   rules.uri:                         s3://sec-config/cloudtrail/rules.yaml
+#   destination.bucket:                YOUR-DESTINATION-BUCKET
+#   rules.uri:                         s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml
+#   source.allowed_buckets:            any bucket
+#   source.expected_bucket_owner:      not checked
+#   destination.expected_bucket_owner: not checked
+#   rules.expected_bucket_owner:       not checked
 echo $?   # 0
 ```
 
@@ -106,17 +112,16 @@ Pass the deployment's settings document and a backfill selects and processes exa
 | `processing.max_object_bytes`       | Buffer mode's memory cap (compressed fetch and decompressed body). In `auto`, an object over it is **retried through stream mode** — the same retry the Lambda performs — so nothing the Lambda handles fails a backfill. `mode: buffer` opts out. |
 | `processing.gzip_level`             | Output compression level.                                                                                                                                                                                                                          |
 | `processing.multipart_part_bytes`   | Part size for a streamed S3 write.                                                                                                                                                                                                                 |
-| `processing.object_concurrency`     | Objects processed concurrently per batch; `1` is sequential.                                                                                                                                                                                       |
 | `processing.gzip_chunks`            | **Buffer mode only.** Gzip members the output is split into, compressed in parallel; `1` is a single member.                                                                                                                                       |
 | `behavior.dry_run`                  | Evaluate and count every record, write nothing. Selects the destination, not the mode: an object that would stream is still previewed through stream mode (into a discard destination), so the preview's verdict is the real run's verdict.        |
 | `behavior.on_unrecognized_object`   | `copy` (default) \| `skip` \| `error` for an object with no `Records` array.                                                                                                                                                                       |
 | `behavior.on_parse_error`           | `copy` (default) \| `error` for an object whose bytes will not parse at all — bad gzip, truncated, or not JSON. `copy` forwards it verbatim so nothing is lost to a parse failure.                                                                 |
 | `behavior.on_object_too_large`      | `stream` (default) \| `error` for an object whose body exceeds `processing.max_object_bytes`. `stream` re-runs it through stream mode, which has no size cap and filters it normally.                                                              |
-| `{source,destination,rules}.expected_bucket_owner` | Sent as `ExpectedBucketOwner` on S3 requests for `source`, `dest` and an `s3://` `--rules`. S3 rejects the request if another account owns the bucket. |
+| `{source,destination,rules}.expected_bucket_owner` | Sent as `ExpectedBucketOwner` on S3 requests for `source`, `dest` and an `s3://` `--rules`. S3 rejects the request if another account owns the bucket. `validate` and `test` take no settings, so they do not send it. |
 
-Ignored, because the command line already says it or there is no Lambda around it: the rest of `destination.*` (`dest` is the destination) and `rules.*` (`--rules` is), `sqs.*`, `behavior.on_config_error`, `behavior.partial_batch_failures`, `behavior.on_missing_object`, `observability.*`.
+Ignored, because the command line already says it or there is no Lambda around it: the rest of `destination.*` (`dest` is the destination) and `rules.*` (`--rules` is), `sqs.*`, `processing.object_concurrency` (`filter` processes one object at a time), `behavior.on_config_error`, `behavior.partial_batch_failures`, `behavior.on_missing_object`, `observability.*`.
 
-The document goes through the same `Settings::from_parts` validation `validate-settings` and the Lambdas run, `CT_*` overrides included. So `destination.bucket` and `rules.uri` must be set even though `filter` does not use their values.
+The document goes through the same `Settings::from_parts` validation `validate-settings` and the Lambdas run, `CT_*` overrides included. So `destination.bucket` and `rules.uri` must be set and valid (`rules.uri` needs a scheme) even though `filter` does not use their values.
 
 ### Failures
 

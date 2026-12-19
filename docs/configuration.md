@@ -44,7 +44,7 @@ source:
   allowed_buckets: [] # [] => any bucket; set to your trail bucket(s)
   expected_bucket_owner: null # 12-digit account id; S3 rejects reads from a bucket another account owns
 destination:
-  bucket: ct-siem-sync # required (or CT_DEST_BUCKET)
+  bucket: YOUR-DESTINATION-BUCKET # required (or CT_DEST_BUCKET)
   key_prefix: "" # "" => key identical to source
   expected_bucket_owner: null # 12-digit account id
 processing:
@@ -66,7 +66,7 @@ behavior:
 sqs:
   body_format: auto # auto | s3 | sns — set explicitly to skip the sniff
 rules:
-  uri: s3://sec-config/cloudtrail/rules.yaml # required (or CT_RULES_URI) — no default
+  uri: s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml # required (or CT_RULES_URI) — no default
   ttl_seconds: 300
   expected_bucket_owner: null # 12-digit account id, s3:// rules only
 observability:
@@ -85,7 +85,7 @@ observability:
 | `CT_DEST_BUCKET`                  | `destination.bucket`                | Destination bucket for filtered output. **Required** (here or in the file).                                                                                                                                                                        | —                          |
 | `CT_KEY_PREFIX`                   | `destination.key_prefix`            | Prefix prepended to the source key for the destination key. `""` = identical key.                                                                                                                                                                  | `""`                       |
 | `CT_SOURCE_INCLUDE_KEY_REGEX`     | `source.include_key_regex`          | Source key must match this to be processed.                                                                                                                                                                                                        | `\.json\.gz$`              |
-| `CT_SOURCE_EXCLUDE_KEY_REGEX`     | `source.exclude_key_regex`          | Source key matching this is skipped (digests, Insights, folder markers).                                                                                                                                                                           | `(/CloudTrail-Digest/      | /CloudTrail-Insight/ | /$)` |
+| `CT_SOURCE_EXCLUDE_KEY_REGEX`     | `source.exclude_key_regex`          | Source key matching this is skipped (digests, Insights, folder markers).                                                                                                                                                                           | `(/CloudTrail-Digest/\|/CloudTrail-Insight/\|/$)` |
 | `CT_PROCESSING_MODE`              | `processing.mode`                   | `auto` \| `buffer` \| `stream`.                                                                                                                                                                                                                    | `auto`                     |
 | `CT_STREAM_THRESHOLD_BYTES`       | `processing.stream_threshold_bytes` | `auto` mode switches to streaming above this object size.                                                                                                                                                                                          | `8388608`                  |
 | `CT_MAX_OBJECT_BYTES`             | `processing.max_object_bytes`       | Buffer-mode-only memory guard: caps the fetch and the decompressed body.                                                                                                                                                                           | `134217728`                |
@@ -239,6 +239,8 @@ Each member after the first starts with an empty back-reference window, which is
 | --------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `processing.gzip_level`           | `0`–`9`                                | `flate2`'s `rust_backend` panics on any level above 9 (`9` = best compression), on the first object processed — not at startup.                                                                                                                                        |
 | `source.include_key_regex`        | must compile                           | An uncompilable pattern otherwise panics inside `Pipeline::new` at cold start (a crash loop), not at settings load.                                                                                                                                                    |
+| `rules.uri`                       | `ssm://`, `s3://bucket/key` or `file://` | Any other value fails every cold start. A bare path is not accepted here, only by the CLI's `--rules`. |
+| `source.allowed_buckets`          | no blank or space-padded entry | Such an entry matches no bucket, so every object would fail. |
 | `source.exclude_key_regex`        | must compile                           | Same as above.                                                                                                                                                                                                                                                         |
 | `processing.max_object_bytes`     | `>= processing.stream_threshold_bytes` | `stream_threshold_bytes` is a **compressed**-size estimate that picks buffer vs. stream mode; `max_object_bytes` is buffer mode's memory cap, applied to the compressed fetch **and** the decompressed body. If it's smaller, buffer-mode objects always blow the cap. |
 | `processing.multipart_part_bytes` | `>= 5 * 1024 * 1024` (S3's minimum)    | A smaller part size fails `CompleteMultipartUpload` with `EntityTooSmall` mid-object, after bytes are already uploaded.                                                                                                                                                |
@@ -256,9 +258,9 @@ cloudtrail-rs validate-settings examples/settings.example.yaml
 #   processing.stream_threshold_bytes: 8388608
 #   processing.max_object_bytes:       134217728
 #   processing.multipart_part_bytes:   8388608
-#   processing.gzip_level:             6
-#   destination.bucket:                ct-siem-sync
-#   rules.uri:                         s3://sec-config/cloudtrail/rules.yaml
+#   ...
+#   destination.bucket:                YOUR-DESTINATION-BUCKET
+#   rules.uri:                         s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml
 echo $?   # 0
 ```
 

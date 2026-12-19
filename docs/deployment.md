@@ -88,7 +88,7 @@ SRC=ghcr.io/boogy/cloudtrail-rs:lambda-s3-1.2.3
 ECR=ACCOUNT.dkr.ecr.REGION.amazonaws.com/cloudtrail-rs:lambda-s3-1.2.3-arm64
 
 cosign verify "$SRC" \
-  --certificate-identity-regexp '^https://github.com/boogy/cloudtrail-rs/' \
+  --certificate-identity https://github.com/boogy/cloudtrail-rs/.github/workflows/release.yml@refs/tags/v1.2.3 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 docker pull --platform linux/arm64 "$SRC"
 docker tag "$SRC" "$ECR"
@@ -133,10 +133,12 @@ Without `s3:ListBucket`, S3 answers a missing object with 403 instead of 404, so
 }
 ```
 
+Add a lifecycle rule with `AbortIncompleteMultipartUpload` (for example, 1 day) to the destination bucket. A function that times out mid-upload cannot abort it, and S3 bills the orphaned parts until something does.
+
 **Rules/config source (read) — matches whichever scheme `CT_RULES_URI` uses:**
 
 ```json
-// ssm://path/to/param  (SsmConfigSource calls GetParameter for both fetch and version-check)
+// ssm:///path/to/param  (SsmConfigSource calls GetParameter for both fetch and version-check)
 {
   "Effect": "Allow",
   "Action": "ssm:GetParameter",
@@ -214,9 +216,9 @@ Stream mode has no equivalent cap, and that is deliberate: it decompresses, filt
 
 So the operational limit on object size is not this setting, it is the **function timeout**: an object too large to finish within it times out, and times out again on every retry. Memory is not the binding constraint in stream mode; wall-clock is.
 
-Where that residual risk concentrates is the **S3 → Lambda direct** topology. The other three have durable redelivery in front of them (SQS keeps the message and its redrive policy moves it to a DLQ; SNS and EventBridge each have their own failure destinations). A direct S3 notification is an **asynchronous invocation**: Lambda retries it twice and then **discards the event** unless the function has an on-failure destination or a dead-letter queue configured. A timing-out object on that topology is therefore dropped with nothing left naming it.
+That residual risk concentrates in the three **asynchronously invoked** topologies: `lambda-s3`, `lambda-sns` and `lambda-eventbridge`. Lambda retries a failed asynchronous invocation twice and then **discards the event** unless the function has an on-failure destination or a dead-letter queue. A DLQ on the SNS subscription or the EventBridge rule covers failures to *deliver* to Lambda, not failures of the function. Only SQS keeps the message until its redrive policy moves it to a DLQ.
 
-If you run `lambda-s3`:
+If you run `lambda-s3`, `lambda-sns` or `lambda-eventbridge`:
 
 1. Configure an **on-failure destination** (or DLQ) on the function's async invocation config. This is the piece that makes a repeated failure recoverable instead of silent — it matters for every hard failure, not just oversized objects.
 2. Size the **timeout** against your largest expected object, not your median one, and alarm on Lambda `Duration` approaching it.
