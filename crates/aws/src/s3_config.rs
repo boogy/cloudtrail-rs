@@ -2,6 +2,8 @@
 //! `version` is a cheap `HeadObject` ETag check (no body transfer), the
 //! caching design.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use aws_config::SdkConfig;
 use aws_sdk_s3::Client;
@@ -10,13 +12,14 @@ use cloudtrail_rs_core::error::ConfigError;
 use cloudtrail_rs_core::model::VersionTag;
 use cloudtrail_rs_core::ports::ConfigSource;
 
-use crate::http_client::{config_timeouts, ring_http_client};
+use crate::http_client::{CONFIG_OPERATION_TIMEOUT, config_timeouts, ring_http_client};
 
 pub struct S3ConfigSource {
     client: Client,
     bucket: String,
     key: String,
     expected_owner: Option<String>,
+    fetch_timeout: Duration,
 }
 
 impl S3ConfigSource {
@@ -37,6 +40,7 @@ impl S3ConfigSource {
             bucket: bucket.into(),
             key: key.into(),
             expected_owner: None,
+            fetch_timeout: CONFIG_OPERATION_TIMEOUT,
         }
     }
 
@@ -44,6 +48,29 @@ impl S3ConfigSource {
     pub fn with_expected_owner(mut self, owner: Option<String>) -> Self {
         self.expected_owner = owner;
         self
+    }
+
+    async fn get_object(&self) -> Result<(Vec<u8>, VersionTag), ConfigError> {
+        let out = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(&self.key)
+            .set_expected_bucket_owner(self.expected_owner.clone())
+            .send()
+            .await
+            .map_err(|e| ConfigError::Source(format!("{}", DisplayErrorContext(e))))?;
+        let etag = out
+            .e_tag()
+            .ok_or_else(|| ConfigError::Source("GetObject response missing ETag".to_string()))?
+            .to_string();
+        let bytes = out
+            .body
+            .collect()
+            .await
+            .map_err(|e| ConfigError::Source(format!("reading config object body: {e}")))?
+            .into_bytes();
+        Ok((bytes.to_vec(), VersionTag::Etag(etag)))
     }
 }
 
@@ -66,26 +93,10 @@ impl ConfigSource for S3ConfigSource {
     }
 
     async fn fetch(&self) -> Result<(Vec<u8>, VersionTag), ConfigError> {
-        let out = self
-            .client
-            .get_object()
-            .bucket(&self.bucket)
-            .key(&self.key)
-            .set_expected_bucket_owner(self.expected_owner.clone())
-            .send()
+        // The SDK's own timeouts end at the response headers, before the body.
+        tokio::time::timeout(self.fetch_timeout, self.get_object())
             .await
-            .map_err(|e| ConfigError::Source(format!("{}", DisplayErrorContext(e))))?;
-        let etag = out
-            .e_tag()
-            .ok_or_else(|| ConfigError::Source("GetObject response missing ETag".to_string()))?
-            .to_string();
-        let bytes = out
-            .body
-            .collect()
-            .await
-            .map_err(|e| ConfigError::Source(format!("reading config object body: {e}")))?
-            .into_bytes();
-        Ok((bytes.to_vec(), VersionTag::Etag(etag)))
+            .map_err(|_| ConfigError::Source("timed out reading config object".to_string()))?
     }
 }
 
@@ -121,6 +132,37 @@ mod tests {
         let err = source.version().await.unwrap_err();
 
         assert!(matches!(err, ConfigError::Source(_)));
+    }
+
+    #[tokio::test]
+    async fn fetch_times_out_when_the_body_stalls() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let _ = conn.read(&mut [0; 4096]);
+            conn.write_all(b"HTTP/1.1 200 OK\r\nETag: \"a\"\r\nContent-Length: 9\r\n\r\n{")
+                .unwrap();
+            let _ = wait.recv();
+        });
+        let conf = aws_sdk_s3::Config::builder()
+            .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .credentials_provider(aws_sdk_s3::config::Credentials::for_tests())
+            .endpoint_url(endpoint)
+            .force_path_style(true)
+            .http_client(ring_http_client())
+            .build();
+        let mut source = S3ConfigSource::from_client(Client::from_conf(conf), "b", "rules.json");
+        source.fetch_timeout = Duration::from_secs(1);
+
+        let err = source.fetch().await.unwrap_err().to_string();
+
+        drop(done);
+        assert!(err.contains("timed out reading config object"), "{err}");
     }
 
     #[tokio::test]

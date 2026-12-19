@@ -399,16 +399,16 @@ jobs:
           username: ${{ secrets.DOCKER_HUB_USER }}
           password: ${{ secrets.DOCKER_HUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build and push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ctx
           file: ctx/Dockerfile
           platforms: ${{ steps.ctx.outputs.platforms }}
-          push: true
           provenance: false
-          tags: ${{ steps.ctx.outputs.tags }}
+          # Untagged until signed: a failed signature must not move any tag.
+          outputs: type=image,"name=${{ steps.ctx.outputs.ghcr_image }},${{ steps.ctx.outputs.dockerhub_image }}",push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.source=https://github.com/boogy/cloudtrail-rs
             org.opencontainers.image.version=${{ github.ref_name }}
@@ -422,6 +422,17 @@ jobs:
           set -euo pipefail
           cosign sign --yes "${{ steps.ctx.outputs.ghcr_image }}@${DIGEST}"
           cosign sign --yes "${{ steps.ctx.outputs.dockerhub_image }}@${DIGEST}"
+
+      - name: Tag the signed manifest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.ctx.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while read -r tag; do
+            docker buildx imagetools create -t "$tag" "${tag%:*}@${DIGEST}"
+            [ "$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')" = "$DIGEST" ]
+          done <<<"$TAGS"
 
       - name: Summary
         env:

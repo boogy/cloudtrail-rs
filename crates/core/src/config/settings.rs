@@ -669,6 +669,12 @@ impl Document {
                     .to_string(),
             ));
         }
+        if self.destination.bucket.trim() != self.destination.bucket {
+            return Err(ConfigError::Parse(format!(
+                "destination.bucket {:?} is blank or padded with spaces",
+                self.destination.bucket
+            )));
+        }
 
         if self.rules.uri.is_empty() {
             return Err(ConfigError::Parse(
@@ -1093,6 +1099,20 @@ mod tests {
         let err = Settings::from_parts(None, &no_env)
             .expect_err("no file and no CT_DEST_BUCKET must fail");
         assert!(matches!(err, crate::error::ConfigError::Parse(_)));
+    }
+
+    #[test]
+    fn rejects_a_blank_or_padded_destination_bucket() {
+        for bucket in [" ", "logs ", " logs", "logs\n"] {
+            let env = env_map(&[
+                ("CT_DEST_BUCKET", bucket),
+                ("CT_RULES_URI", "file:///r.yaml"),
+            ]);
+            let err = Settings::from_parts(None, &|k| env.get(k).cloned())
+                .expect_err(bucket)
+                .to_string();
+            assert!(err.contains("destination.bucket"), "{bucket:?}: {err}");
+        }
     }
 
     #[test]

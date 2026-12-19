@@ -32,7 +32,7 @@ flowchart LR
 
 For any given field: start from the built-in default, override with the settings file if present, then override with the `CT_*` env var if present. The right-most source that sets a value wins, so an env var overrides the file, and the file overrides the default.
 
-A `CT_*` variable that no setting reads (a typo) is ignored, with a warning in the Lambda log at cold start and from `validate-settings`. The Lambda also logs its effective controls at cold start, at `info` level: the bucket allowlist, the three expected owners, `on_config_error` and `dry_run`.
+A `CT_*` variable that no setting reads (a typo) is ignored, with a warning in the Lambda log at cold start and from the CLI (`validate-settings`, `filter --settings`). The Lambda also logs its effective controls at cold start, at `info` level: the bucket allowlist, the three expected owners, `on_config_error` and `dry_run`.
 
 ## The settings file
 
@@ -243,7 +243,7 @@ Each member after the first starts with an empty back-reference window, which is
 | --------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `processing.gzip_level`           | `0`–`9`                                | `flate2`'s `rust_backend` panics on any level above 9 (`9` = best compression), on the first object processed — not at startup.                                                                                                                                        |
 | `source.include_key_regex`        | must compile                           | An uncompilable pattern otherwise panics inside `Pipeline::new` at cold start (a crash loop), not at settings load.                                                                                                                                                    |
-| `rules.uri`                       | `ssm://`, `s3://bucket/key` or `file://` | Any other value fails every cold start. A bare path is not accepted here, only by the CLI's `--rules`. |
+| `rules.uri`                       | `ssm://`, `s3://bucket/key` or `file://` | Any other value fails every cold start, as do an S3 bucket or key padded with spaces and an SSM path without its leading `/` (write `ssm:///ct/rules`). A bare path is not accepted here, only by the CLI's `--rules`. |
 | `source.allowed_buckets`          | no blank or space-padded entry | Such an entry matches no bucket, so every object would fail. |
 | `source.exclude_key_regex`        | must compile                           | Same as above.                                                                                                                                                                                                                                                         |
 | `processing.max_object_bytes`     | `>= processing.stream_threshold_bytes` | `stream_threshold_bytes` is a **compressed**-size estimate that picks buffer vs. stream mode; `max_object_bytes` is buffer mode's memory cap, applied to the compressed fetch **and** the decompressed body. If it's smaller, buffer-mode objects always blow the cap. |

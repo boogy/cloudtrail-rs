@@ -386,6 +386,32 @@ fn validate_settings_warns_about_an_unknown_ct_variable() {
 }
 
 #[test]
+fn filter_with_settings_warns_about_an_unknown_ct_variable() {
+    let path = temp_path("filter-unknown-ct.yaml");
+    std::fs::write(
+        &path,
+        b"version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: file-bucket\n",
+    )
+    .unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .args(["filter", "/nonexistent/in", "/nonexistent/out"])
+        .args(["--rules", "/nonexistent/rules.yaml", "--settings"])
+        .arg(&path)
+        .env("CT_SOURCE_BUCKET", "logs")
+        .assert();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+
+    assert!(
+        stderr.contains("CT_SOURCE_BUCKET is not a known setting"),
+        "stderr: {stderr}"
+    );
+
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
 fn validate_settings_accepts_a_valid_file() {
     let path = temp_path("validate-settings-good.yaml");
     std::fs::write(

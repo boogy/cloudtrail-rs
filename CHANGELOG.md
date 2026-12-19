@@ -22,7 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Image verification pins the exact release workflow and tag.** The documented `cosign verify` accepted a signature from any workflow in the repository.
 - **Archives are attested before the GitHub Release is created**, so a failed attestation blocks publishing.
 - **A `rules.uri` with an empty part is an error** (`s3:///rules.yaml`, `s3://bucket/`, `ssm://`, `file://`). It passed validation, never loaded, and under `on_config_error: open` every object was copied unfiltered.
-- **A `CT_*` variable that no setting reads is reported**, in the Lambda log and by `cli validate-settings`. A misspelled control was silently off. The Lambda also logs its effective controls at cold start.
+- **A `CT_*` variable that no setting reads is reported**, in the Lambda log, by `cli validate-settings` and by `cli filter --settings`. A misspelled control was silently off. The Lambda also logs its effective controls at cold start.
+- **A `rules.uri` that can never load is an error**: an S3 bucket or key padded with spaces, or an SSM path without its leading `/` (`ssm://ct/rules` instead of `ssm:///ct/rules`).
+- **A blank or space-padded `destination.bucket` is an error**, instead of failing every write.
+- **Image tags are created only after signing.** A failed signature used to leave unsigned images under the version and `-latest` tags.
 - **The documented image copy verifies and pulls the same digest.** It resolved the tag twice.
 - **Release binaries are built without a restored CI cache.**
 - CI and the Makefile build with `--locked`; a stale `Cargo.lock` used to pass CI and fail at release time.
@@ -32,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Stream mode is about 4.6x faster** (117 MB, 100,000 records: 2.26 s to 0.49 s). The JSON parser read the decompressed body one byte at a time.
-- **SDK timeouts.** S3 data clients: 5 s connect, 30 s read (300 s for uploads, whose read timeout also covers sending the body). Config clients (S3/SSM rules): 3 s per attempt, 8 s across retries. A stalled connection now fails the attempt instead of consuming the Lambda deadline.
+- **SDK timeouts.** S3 data clients: 5 s connect, 30 s read (300 s for uploads, whose read timeout also covers sending the body). Config clients (S3/SSM rules): 3 s per attempt, 8 s across retries. A stalled connection now fails the attempt instead of consuming the Lambda deadline. The 8 s cap covers the whole S3 rules download, body included.
 - **A failed rules refresh backs off.** `ConfigStore` retries an expired-but-failing source after `min(ttl, 10 s)`, or `min(ttl, 1 s)` while no ruleset has ever loaded, instead of on every call, and logs each failure.
 - **Buffer mode runs on the blocking pool** (`spawn_blocking`), so decompression and evaluation no longer stall the async workers when `object_concurrency > 1`. Objects can now be filtered at the same time, so their buffers overlap in memory more often; the worst case in the docs is unchanged.
 - **`cli validate` warns about rules with only negated/`absent` conditions**; such a rule can drop nearly every record.

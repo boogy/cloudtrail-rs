@@ -17,7 +17,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_READ_TIMEOUT: Duration = Duration::from_secs(300);
 const CONFIG_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Cap across retries; must stay under Lambda's 10 s init limit.
-const CONFIG_OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const CONFIG_OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Connect and read timeouts for every client. No operation timeout: a
 /// streamed object upload legitimately runs for minutes.

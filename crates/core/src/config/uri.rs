@@ -15,7 +15,7 @@ pub enum ConfigUri {
 }
 
 impl ConfigUri {
-    /// Parses `uri`, rejecting any other scheme and any empty component.
+    /// Parses `uri`, rejecting any other scheme and any component that cannot load.
     pub fn parse(uri: &str) -> Result<Self, ConfigError> {
         let required = |part: &str, name: &str| {
             if part.trim().is_empty() {
@@ -25,7 +25,22 @@ impl ConfigUri {
             }
             Ok(part.to_string())
         };
+        let unpadded = |part: &str, name: &str| {
+            let part = required(part, name)?;
+            if part.trim() != part {
+                return Err(ConfigError::Source(format!(
+                    "invalid config uri {uri:?}: {name} is padded with spaces"
+                )));
+            }
+            Ok(part)
+        };
         if let Some(path) = uri.strip_prefix("ssm://") {
+            if path.contains('/') && !path.starts_with('/') && !path.starts_with("arn:") {
+                return Err(ConfigError::Source(format!(
+                    "invalid config uri {uri:?}: a parameter name containing `/` must start \
+                     with one, as in \"ssm:///{path}\""
+                )));
+            }
             return Ok(Self::Ssm {
                 path: required(path, "parameter name")?,
             });
@@ -37,8 +52,8 @@ impl ConfigUri {
                 ))
             })?;
             return Ok(Self::S3 {
-                bucket: required(bucket, "bucket")?,
-                key: required(key, "key")?,
+                bucket: unpadded(bucket, "bucket")?,
+                key: unpadded(key, "key")?,
             });
         }
         if let Some(path) = uri.strip_prefix("file://") {
@@ -59,11 +74,47 @@ mod tests {
     #[test]
     fn parses_ssm_scheme() {
         assert_eq!(
-            ConfigUri::parse("ssm://path/to/param").unwrap(),
+            ConfigUri::parse("ssm:///path/to/param").unwrap(),
             ConfigUri::Ssm {
-                path: "path/to/param".to_string()
+                path: "/path/to/param".to_string()
             }
         );
+    }
+
+    #[test]
+    fn accepts_flat_versioned_and_arn_ssm_names() {
+        for name in [
+            "rules",
+            "rules:3",
+            "/ct/rules:live",
+            "arn:aws:ssm:eu-west-1:111122223333:parameter/ct/rules",
+        ] {
+            assert_eq!(
+                ConfigUri::parse(&format!("ssm://{name}")).unwrap(),
+                ConfigUri::Ssm {
+                    path: name.to_string()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_an_ssm_path_without_a_leading_slash() {
+        let err = ConfigUri::parse("ssm://ct/rules").unwrap_err().to_string();
+        assert!(err.contains("ssm:///ct/rules"), "{err}");
+    }
+
+    #[test]
+    fn rejects_a_padded_s3_bucket_or_key() {
+        for uri in [
+            "s3://bucket /k",
+            "s3:// bucket/k",
+            "s3://bucket/k ",
+            "s3://bucket/k\n",
+        ] {
+            let err = ConfigUri::parse(uri).expect_err(uri).to_string();
+            assert!(err.contains("padded with spaces"), "{uri}: {err}");
+        }
     }
 
     #[test]

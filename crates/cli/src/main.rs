@@ -1181,6 +1181,10 @@ fn load_and_validate_settings(path: Option<&Path>) -> anyhow::Result<Settings> {
         Some(p) => Some(std::fs::read(p).with_context(|| format!("failed to read {p:?}"))?),
         None => None,
     };
+    let names = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
+    for name in Settings::unknown_env(names) {
+        eprintln!("warning: {name} is not a known setting and is ignored");
+    }
     Ok(Settings::from_parts(bytes.as_deref(), &|key| {
         std::env::var(key).ok()
     })?)
@@ -1188,11 +1192,6 @@ fn load_and_validate_settings(path: Option<&Path>) -> anyhow::Result<Settings> {
 
 fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
     let settings = load_and_validate_settings(path)?;
-
-    let names = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
-    for name in Settings::unknown_env(names) {
-        eprintln!("warning: {name} is not a known setting and is ignored");
-    }
     println!("settings OK");
     println!(
         "  processing.mode:                   {:?}",
