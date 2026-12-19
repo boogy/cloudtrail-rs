@@ -8,8 +8,8 @@ AWS adapters implementing `core`'s ports. Nothing here belongs in `core` (keeps 
 | ---------------- | ------------------------------------------------------------------------------------------------ |
 | `http_client.rs` | The one shared rustls+**ring** HTTP client; `load_aws_config`. Owns the crypto-backend decision. |
 | `s3_store.rs`    | `ObjectStore` adapter (get/put, multipart; `DEFAULT_MULTIPART_PART_BYTES`).                      |
-| `s3_config.rs`   | `ConfigSource` for `s3://` rules/settings.                                                       |
-| `ssm_config.rs`  | `ConfigSource` for `ssm://` rules/settings.                                                      |
+| `s3_config.rs`   | `ConfigSource` for `s3://` rules.                                                                |
+| `ssm_config.rs`  | `ConfigSource` for `ssm://` rules.                                                               |
 
 Every SDK `Client` in this crate is built with `ring_http_client()`. Adapters never call `aws_config::load_defaults` — always `load_aws_config()` (see below).
 

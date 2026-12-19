@@ -254,6 +254,8 @@ jobs:
     name: GitHub Release
     needs: [build, build-macos, scan]
     runs-on: ubuntu-latest
+    outputs:
+      latest: ${{ steps.latest.outputs.latest }}
     permissions:
       contents: write # create the GitHub Release + upload artifacts
       id-token: write # cosign keyless + provenance OIDC
@@ -299,6 +301,13 @@ jobs:
             dist/*.tar.gz
             dist/checksums.txt
 
+      - name: Check whether this is the highest version
+        id: latest
+        run: |
+          set -euo pipefail
+          latest="$(make -s is-latest TAG="$GITHUB_REF_NAME")"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
       # generate_release_notes builds GitHub's auto changelog (merged PRs since the
       # previous tag, new contributors, a Full Changelog compare link) — the
       # equivalent of goreleaser's `changelog: use: github`. prerelease is set from
@@ -309,6 +318,7 @@ jobs:
           name: ${{ github.ref_name }}
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ steps.latest.outputs.latest }}
           fail_on_unmatched_files: true
           files: dist/*
 
@@ -348,6 +358,7 @@ jobs:
           m='${{ matrix.module }}'
           version="${GITHUB_REF_NAME#v}"
           ghcr_ns="${GHCR_NS,,}"
+          latest="$(make -s is-latest TAG="$GITHUB_REF_NAME")"
 
           # Derive the platform set from whatever bins-<arch> artifacts the build
           # matrix produced (each downloads to bins/bins-<arch>/). Add an arch to
@@ -368,8 +379,7 @@ jobs:
             echo "tags<<EOF"
             echo "ghcr.io/${ghcr_ns}/cloudtrail-rs:lambda-${m}-${version}"
             echo "docker.io/${DOCKERHUB_NS}/cloudtrail-rs:lambda-${m}-${version}"
-            # -latest only on a non-prerelease tag (no '-' in the version).
-            if [[ "$version" != *-* ]]; then
+            if [[ "$latest" == true ]]; then
               echo "ghcr.io/${ghcr_ns}/cloudtrail-rs:lambda-${m}-latest"
               echo "docker.io/${DOCKERHUB_NS}/cloudtrail-rs:lambda-${m}-latest"
             fi
@@ -449,12 +459,12 @@ jobs:
   #   brew install <owner>/tap/cloudtrail-rs
   # Renders the cask from the darwin archive built above and pushes it with a PAT
   # (HOMEBREW_TAP_TOKEN, repo scope on the tap) — the default GITHUB_TOKEN can't
-  # push to another repo. Skipped on prereleases so a `-rc` never moves the tap.
+  # push to another repo. Only the highest non-prerelease version moves the tap.
   # ---------------------------------------------------------------------------
   homebrew:
     name: Homebrew cask
     needs: release
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ needs.release.outputs.latest == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download darwin archive

@@ -23,9 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Archives are attested before the GitHub Release is created**, so a failed attestation blocks publishing.
 - **A `rules.uri` with an empty part is an error** (`s3:///rules.yaml`, `s3://bucket/`, `ssm://`, `file://`). It passed validation, never loaded, and under `on_config_error: open` every object was copied unfiltered.
 - **A `CT_*` variable that no setting reads is reported**, in the Lambda log, by `cli validate-settings` and by `cli filter --settings`. A misspelled control was silently off. The Lambda also logs its effective controls at cold start.
-- **A `rules.uri` that can never load is an error**: an S3 bucket or key padded with spaces, or an SSM path without its leading `/` (`ssm://ct/rules` instead of `ssm:///ct/rules`).
+- **A `rules.uri` that can never load is an error**: a name, path, bucket or key padded with whitespace, or an SSM path without its leading `/` (`ssm://ct/rules` instead of `ssm:///ct/rules`).
 - **A blank or space-padded `destination.bucket` is an error**, instead of failing every write.
 - **Image tags are created only after signing.** A failed signature used to leave unsigned images under the version and `-latest` tags.
+- **Only the highest version moves `-latest`, the GitHub "latest" release and the Homebrew cask.** Releasing or re-running an older version downgraded all three.
 - **The documented image copy verifies and pulls the same digest.** It resolved the tag twice.
 - **Release binaries are built without a restored CI cache.**
 - CI and the Makefile build with `--locked`; a stale `Cargo.lock` used to pass CI and fail at release time.

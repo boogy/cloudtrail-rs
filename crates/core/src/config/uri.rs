@@ -1,8 +1,6 @@
-//! Parses the `ssm://` / `s3://` / `file://` scheme strings used for both
-//! `rules.uri` and (indirectly) `SETTINGS_URI`. Resolving
-//! `Ssm`/`S3` into bytes needs an AWS SDK, which `core` does not depend on —
-//! that is `cloudtrail-rs-aws`'s job. `File` is resolved right here, by
-//! `FileConfigSource`.
+//! Parses the `ssm://` / `s3://` / `file://` forms of `rules.uri`. Resolving
+//! `Ssm`/`S3` into bytes needs an AWS SDK, so `cloudtrail-rs-aws` does it;
+//! `File` is resolved by `FileConfigSource`.
 
 use crate::error::ConfigError;
 
@@ -29,7 +27,7 @@ impl ConfigUri {
             let part = required(part, name)?;
             if part.trim() != part {
                 return Err(ConfigError::Source(format!(
-                    "invalid config uri {uri:?}: {name} is padded with spaces"
+                    "invalid config uri {uri:?}: {name} is padded with whitespace"
                 )));
             }
             Ok(part)
@@ -42,7 +40,7 @@ impl ConfigUri {
                 )));
             }
             return Ok(Self::Ssm {
-                path: required(path, "parameter name")?,
+                path: unpadded(path, "parameter name")?,
             });
         }
         if let Some(rest) = uri.strip_prefix("s3://") {
@@ -58,7 +56,7 @@ impl ConfigUri {
         }
         if let Some(path) = uri.strip_prefix("file://") {
             return Ok(Self::File {
-                path: required(path, "path")?,
+                path: unpadded(path, "path")?,
             });
         }
         Err(ConfigError::Source(format!(
@@ -105,15 +103,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_padded_s3_bucket_or_key() {
+    fn rejects_a_padded_component_in_every_scheme() {
         for uri in [
             "s3://bucket /k",
             "s3:// bucket/k",
             "s3://bucket/k ",
             "s3://bucket/k\n",
+            "ssm:///ct/rules\n",
+            "ssm:// rules",
+            "file:///var/task/rules.yaml\n",
+            "file:// rules.yaml",
         ] {
             let err = ConfigUri::parse(uri).expect_err(uri).to_string();
-            assert!(err.contains("padded with spaces"), "{uri}: {err}");
+            assert!(err.contains("padded with whitespace"), "{uri}: {err}");
         }
     }
 

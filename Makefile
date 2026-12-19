@@ -102,6 +102,14 @@ version-check: ## Fail if crates disagree on the version, or if TAG != that vers
 	fi; \
 	echo "ok: tag $$tag == workspace version $$vers"
 
+.PHONY: is-latest
+is-latest: ## Print whether TAG is the highest non-prerelease version tag on origin (make -s is-latest TAG=v1.2.3)
+	@set -eu; \
+	test -n "$(TAG)" || { echo "usage: make -s is-latest TAG=v1.2.3" >&2; exit 1; }; \
+	refs="$$(git ls-remote --tags --refs origin 'v*')"; \
+	top="$$(printf '%s\n' "$$refs" | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' | sort -V | tail -1)"; \
+	if [ "$$top" = "$(TAG)" ]; then echo true; else echo false; fi
+
 .PHONY: bump
 bump: ## Set the workspace version and refresh Cargo.lock (make bump VERSION=1.2.3)
 	@set -eu; \

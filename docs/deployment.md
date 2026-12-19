@@ -69,7 +69,7 @@ The release pipeline also publishes minimal container images (one per module) to
 docker pull ghcr.io/boogy/cloudtrail-rs:lambda-s3-latest
 ```
 
-Images are published for `lambda-s3`, `lambda-sns`, `lambda-sqs`, and `lambda-eventbridge`. Tags: `<module>-<version>` (immutable) and `<module>-latest` (moved only on non-prerelease tags). The CLI ships as a `tar.gz` archive on the GitHub Release and via the Homebrew cask, not as an image.
+Images are published for `lambda-s3`, `lambda-sns`, `lambda-sqs`, and `lambda-eventbridge`. Tags: `<module>-<version>` (immutable) and `<module>-latest` (moved only by the highest non-prerelease version). The CLI ships as a `tar.gz` archive on the GitHub Release and via the Homebrew cask, not as an image.
 
 ## Deploying a container image to Lambda
 
@@ -213,7 +213,8 @@ If you cannot enable `ReportBatchItemFailures` on the mapping for some reason, s
 Stream mode has no equivalent cap, and that is deliberate: it decompresses, filters and uploads in chunks, holding a few records at a time, so there is no object size at which it needs to refuse. A single record is held whole, though, so one multi-gigabyte record can exhaust the function's memory. CloudTrail does not write such records; `source.allowed_buckets` and a write-restricted source bucket keep others out. The fail-open passthrough (`on_config_error: open` with no cached ruleset) and the unrecognized-object copy stream source to destination for the same reason — neither ever holds a whole object. The consequence is that `max_object_bytes` does not put a ceiling on what the pipeline will attempt:
 
 - **`mode: auto`** (the default) — an object that blows the cap in buffer mode is **retried through stream mode**, which succeeds. The cap is a mode-selection backstop, not a rejection: it catches the highly-compressible object whose compressed size sat below `stream_threshold_bytes` and routed it to buffer mode by mistake — or the object that arrived with no size at all, which `auto` routes to buffer mode on purpose (a missing size must never pick the unbounded path). Nothing is rejected for being large.
-- **`mode: buffer`** — the cap is a real rejection. An object over it fails with `ObjectTooLarge` on every redelivery: a poison pill, not a skip.
+- **`mode: buffer`** — the same retry applies.
+- **`behavior.on_object_too_large: error`** — turns the retry off. An object over the cap in buffer mode then fails with `ObjectTooLarge` on every redelivery: a poison pill, not a skip. An object that `auto` sends straight to stream mode is still not capped.
 - **`mode: stream`** — the cap is not consulted at all.
 
 So the operational limit on object size is not this setting, it is the **function timeout**: an object too large to finish within it times out, and times out again on every retry. Memory is not the binding constraint in stream mode; wall-clock is.
@@ -224,7 +225,7 @@ If you run `lambda-s3`, `lambda-sns` or `lambda-eventbridge`:
 
 1. Configure an **on-failure destination** (or DLQ) on the function's async invocation config. This is the piece that makes a repeated failure recoverable instead of silent — it matters for every hard failure, not just oversized objects.
 2. Size the **timeout** against your largest expected object, not your median one, and alarm on Lambda `Duration` approaching it.
-3. Leave `mode: auto`. Explicit `mode: buffer` converts "large object" from a mode switch into a permanent failure.
+3. Leave `on_object_too_large: stream`. `error` converts "large object" from a mode switch into a permanent failure.
 
 ## Rollout guidance
 
