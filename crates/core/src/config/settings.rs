@@ -485,6 +485,20 @@ impl Default for Observability {
     }
 }
 
+const LOG_LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
+
+impl Observability {
+    /// The tracing filter for `log_level`. Dependencies never log below `info`:
+    /// their debug output can carry request details.
+    pub fn log_filter(&self) -> String {
+        let level = self.log_level.to_ascii_lowercase();
+        match level.as_str() {
+            "trace" | "debug" => format!("info,cloudtrail_rs={level},bootstrap={level}"),
+            _ => level,
+        }
+    }
+}
+
 /// The fully resolved settings document: file (if any) merged with `CT_*`
 /// env overrides, validated. Held for the life of the container
 /// (`Pipeline::new` takes an `Arc<Settings>`).
@@ -659,6 +673,17 @@ impl Document {
             ));
         }
 
+        if !LOG_LEVELS
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(&self.observability.log_level))
+        {
+            return Err(ConfigError::Parse(format!(
+                "observability.log_level {:?} must be one of {}",
+                self.observability.log_level,
+                LOG_LEVELS.join(", ")
+            )));
+        }
+
         for (field, owner) in [
             (
                 "source.expected_bucket_owner",
@@ -763,9 +788,7 @@ impl Settings {
     /// Production entry point: reads `SETTINGS_URI` and every `CT_*` var from
     /// the process environment.
     ///
-    /// `SETTINGS_URI` is optional, and only `file://` is resolved here — `core`
-    /// has no AWS dependency, so an `s3://`/`ssm://` URI needs a composition
-    /// root to fetch the bytes and call [`Settings::from_parts`].
+    /// `SETTINGS_URI` is optional; only `file://` is supported.
     pub async fn load() -> Result<Settings, ConfigError> {
         let bytes = match std::env::var("SETTINGS_URI") {
             Ok(uri) => Some(read_settings_uri(&uri)?),
@@ -799,8 +822,7 @@ impl Settings {
 fn read_settings_uri(uri: &str) -> Result<Vec<u8>, ConfigError> {
     let path = uri.strip_prefix("file://").ok_or_else(|| {
         ConfigError::Source(format!(
-            "unsupported SETTINGS_URI scheme {uri:?}: core has no AWS SDK dependency, so only \
-             file:// is resolvable without a composition root fetching bytes for it"
+            "unsupported SETTINGS_URI {uri:?}: only file:// is supported"
         ))
     })?;
     std::fs::read(path).map_err(|e| ConfigError::Source(format!("failed to read {uri:?}: {e}")))
@@ -1182,5 +1204,34 @@ mod tests {
         let settings = Settings::from_parts(Some(yaml), &no_env)
             .expect("multipart_part_bytes exactly at S3's 5 MiB minimum must be accepted");
         assert_eq!(settings.processing.multipart_part_bytes, 5_242_880);
+    }
+
+    fn with_log_level(level: &str) -> Result<Settings, ConfigError> {
+        let env = |k: &str| {
+            match k {
+                "CT_DEST_BUCKET" => Some("dest"),
+                "CT_RULES_URI" => Some("file:///rules.yaml"),
+                "CT_LOG_LEVEL" => Some(level),
+                _ => None,
+            }
+            .map(str::to_string)
+        };
+        Settings::from_parts(None, &env)
+    }
+
+    #[test]
+    fn unknown_log_level_is_rejected() {
+        for level in ["verbose", "", "debug,aws_smithy_runtime=trace"] {
+            let err = with_log_level(level).expect_err(level).to_string();
+            assert!(err.contains("observability.log_level"), "{err}");
+        }
+    }
+
+    #[test]
+    fn debug_log_filter_keeps_dependencies_at_info() {
+        let filter = |l| with_log_level(l).unwrap().observability.log_filter();
+        assert_eq!(filter("DEBUG"), "info,cloudtrail_rs=debug,bootstrap=debug");
+        assert_eq!(filter("trace"), "info,cloudtrail_rs=trace,bootstrap=trace");
+        assert_eq!(filter("Warn"), "warn");
     }
 }

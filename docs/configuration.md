@@ -14,8 +14,8 @@ Every runtime knob has a default, an optional settings-file field, and (almost a
 
 `SETTINGS_URI` is read at process start to locate an optional settings document:
 
-- `file://…` — resolved by `core` directly (no AWS link needed).
-- `s3://…` / `ssm://…` — resolved by the composition root, which links `cloudtrail-rs-aws`.
+- `file://…` is the only supported scheme. In a Lambda, ship the file in the deployment package or a layer (`file:///opt/settings.yaml`).
+- Any other scheme, `s3://` and `ssm://` included, fails the cold start. (`rules.uri` does accept them.)
 
 An **env-only deployment — no `SETTINGS_URI` at all — is valid**: every field below has a default and/or a `CT_*` override. Only `CT_DEST_BUCKET` (`destination.bucket`) and `CT_RULES_URI` (`rules.uri`) are mandatory, here or in the file.
 
@@ -81,7 +81,7 @@ observability:
 
 | Variable                          | Settings path                       | Meaning                                                                                                                                                                                                                                            | Default                    |
 | --------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `SETTINGS_URI`                    | — (bootstrap only)                  | `file://`, `s3://`, or `ssm://` location of the optional settings YAML document.                                                                                                                                                                   | none (env-only deployment) |
+| `SETTINGS_URI`                    | — (bootstrap only)                  | `file://` location of the optional settings YAML document.                                                                                                                                                                   | none (env-only deployment) |
 | `CT_DEST_BUCKET`                  | `destination.bucket`                | Destination bucket for filtered output. **Required** (here or in the file).                                                                                                                                                                        | —                          |
 | `CT_KEY_PREFIX`                   | `destination.key_prefix`            | Prefix prepended to the source key for the destination key. `""` = identical key.                                                                                                                                                                  | `""`                       |
 | `CT_SOURCE_INCLUDE_KEY_REGEX`     | `source.include_key_regex`          | Source key must match this to be processed.                                                                                                                                                                                                        | `\.json\.gz$`              |
@@ -109,7 +109,7 @@ observability:
 | `CT_RULES_TTL_SECONDS`            | `rules.ttl_seconds`                 | Cache TTL before revalidating the rules document.                                                                                                                                                                                                  | `300`                      |
 | `CT_METRICS`                      | `observability.metrics`             | `emf` \| `none`.                                                                                                                                                                                                                                   | `emf`                      |
 | `CT_METRICS_NAMESPACE`            | `observability.namespace`           | CloudWatch EMF namespace.                                                                                                                                                                                                                          | `cloudtrail-rs`            |
-| `CT_LOG_LEVEL`                    | `observability.log_level`           | Log verbosity.                                                                                                                                                                                                                                     | `info`                     |
+| `CT_LOG_LEVEL`                    | `observability.log_level`           | `trace` \| `debug` \| `info` \| `warn` \| `error`. `debug`/`trace` apply to this project's code only; dependencies stay at `info`. `warn`/`error` also hide the startup version line.                                                                                                                                                                                                                                     | `info`                     |
 
 ### Behavior knobs worth understanding
 

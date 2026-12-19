@@ -17,7 +17,7 @@ processing:
   object_concurrency: 1 # objects in flight per batch
   gzip_chunks: 1 # BUFFER MODE ONLY — parallel gzip members
 behavior:
-  dry_run: false # evaluate + count, forward everything
+  dry_run: false # evaluate + count, write nothing
   on_config_error: open # open | closed   (DEFAULT: open)
   on_missing_object: error # error | skip
   on_unrecognized_object: copy # copy | skip | error
@@ -33,4 +33,4 @@ rules:
 observability:
   metrics: emf # emf | none
   namespace: cloudtrail-rs
-  log_level: info
+  log_level: info # trace | debug | info | warn | error

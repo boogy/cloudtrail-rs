@@ -13,7 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Source bucket allowlist**: `source.allowed_buckets` / `CT_SOURCE_BUCKETS`. An event naming any other bucket fails that object without reading it. Empty (the default) allows any bucket; a `CT_SOURCE_BUCKETS` that is set but names no bucket is an error.
 - **The EventBridge decoder requires `source: "aws.s3"`.** `PutEvents` cannot forge an `aws.*` source, so a custom event shaped like an S3 notification is now a decode error instead of a read of the bucket it names.
 - **`cli filter --settings` honours the three `expected_bucket_owner` settings** for `source`, `dest` and an `s3://` `--rules`.
-- **Release images are scanned before they are published.** Trivy ran after the images were pushed, tagged `-latest` and signed; it now gates all three, on both architectures.
+- **Nothing is published until every image passes its scan.** Trivy ran after the images were pushed, tagged `-latest` and signed, and never gated the zips or the Homebrew cask. A `scan` job now gates the GitHub Release, all images and the cask, on both architectures.
+- **A release fails on a RustSec advisory.** Trivy cannot see crates inside a static binary, and CI's advisory check does not block.
+- **A release tag must point at a commit on `main`.**
+- **`cli filter --settings` honours `source.allowed_buckets`** for an `s3://` source.
+- The MiniStack test image is pinned by digest.
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
 
 ### Changed
@@ -22,7 +26,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A failed rules refresh backs off.** `ConfigStore` retries an expired-but-failing source after `min(ttl, 10 s)`, or `min(ttl, 1 s)` while no ruleset has ever loaded, instead of on every call, and logs each failure.
 - **Buffer mode runs on the blocking pool** (`spawn_blocking`), so decompression and evaluation no longer stall the async workers when `object_concurrency > 1`. Objects can now be filtered at the same time, so their buffers overlap in memory more often; the worst case in the docs is unchanged.
 - **`cli validate` warns about rules with only negated/`absent` conditions**; such a rule can drop nearly every record.
+- **BREAKING: an unknown `observability.log_level` / `CT_LOG_LEVEL` is an error.** Accepted: `trace`, `debug`, `info`, `warn`, `error`, in any case.
 - Dependencies refreshed (`cargo update`); GitHub Action pins and the distroless base digest moved to their latest releases.
+
+### Fixed
+
+- **Container images start.** `/bootstrap` was published without the executable bit, because workflow artifacts drop file modes. The release now also starts each amd64 image before publishing.
+- **`observability.log_level` / `CT_LOG_LEVEL` takes effect.** It was parsed and ignored. `debug` and `trace` apply to this project's code only.
+
+### Documentation
+
+- IAM policies: removed actions that do not exist, added `s3:ListBucket` (without it `on_missing_object: skip` never applies) and the KMS grants.
+- Container deployment: Lambda needs a single-architecture image in ECR, not the multi-arch GHCR one.
+- `SETTINGS_URI` supports only `file://`; `s3://` and `ssm://` never worked.
+- Source builds use the `dist` profile; `--release` is an unoptimized CI profile.
+- The settings example said a dry run forwards everything; it writes nothing. Removed the CLI container image, which is not published.
 
 ## [0.6.3] - 2026-09-05
 

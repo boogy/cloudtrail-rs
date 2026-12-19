@@ -42,7 +42,7 @@ The S3/SNS/SQS decoders skip any notification record whose `eventName` is not an
 
 ```sh
 cargo install cargo-lambda
-cargo lambda build --release --arm64 -p cloudtrail-rs-lambda-s3
+cargo lambda build --profile dist --arm64 -p cloudtrail-rs-lambda-s3
 # repeat -p for lambda-sns / lambda-sqs / lambda-eventbridge
 ```
 
@@ -50,12 +50,12 @@ Target: `aarch64-unknown-linux-musl`. Runtime: `provided.al2023`.
 
 > **The `aws-lc-rs` vs `ring` gotcha.** The AWS SDK connector uses rustls with the **`ring`** crypto provider (see `crates/aws/src/http_client.rs`), _not_ the default `aws-lc-rs`. `aws-lc-rs` needs a working C toolchain for the musl cross-build and is the usual cause of a build that succeeds locally and fails only in CI. Keep `ring`.
 
-The workspace's release profile (`lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) is set in the root `Cargo.toml` and trims cold-start binary size.
+Build with the `dist` profile (`opt-level = 3`, thin LTO), the one the shipped artifacts use. The `release` profile is `opt-level = 1` without LTO: it exists for fast CI builds and filters noticeably slower.
 
 The CLI is a normal host binary, no `cargo lambda` needed:
 
 ```sh
-cargo build --release -p cloudtrail-rs
+cargo build --profile dist -p cloudtrail-rs
 ```
 
 The release pipeline builds both musl arches (`aarch64` and `x86_64`) for all four lambdas and the CLI on native-arch CI runners — see [development.md](development.md#release-process).
@@ -65,7 +65,7 @@ The release pipeline builds both musl arches (`aarch64` and `x86_64`) for all fo
 The release pipeline also publishes minimal container images (one per module) to GHCR and Docker Hub. Because Rust's `lambda_runtime` crate speaks the Lambda Runtime API directly, the images use `gcr.io/distroless/static-debian13` (~2 MB) rather than the ~40 MB `public.ecr.aws/lambda/provided:al2023` base — a static musl `bootstrap` runs on distroless/static (which ships CA certs for S3/SSM TLS; the Runtime API endpoint is localhost HTTP). Final images are typically <10 MB: base + one stripped static binary.
 
 ```sh
-# multi-arch manifest; Lambda pulls the arch matching the function
+# multi-arch manifest; Lambda needs a single-arch copy in ECR, see below
 docker pull ghcr.io/boogy/cloudtrail-rs:lambda-s3-latest
 ```
 
@@ -77,15 +77,31 @@ Images are published for `lambda-s3`, `lambda-sns`, `lambda-sqs`, and `lambda-ev
 flowchart LR
     TAG["make tag on merged main<br/>git push origin v1.2.3"] --> GR["Release workflow (CI)"]
     GR --> IMG["multi-arch image<br/>ghcr.io/boogy/cloudtrail-rs:lambda-s3-1.2.3"]
-    IMG --> FN["Lambda function<br/>PackageType: Image<br/>arch: arm64 | x86_64"]
-    FN -.pulls matching arch.-> IMG
+    IMG -->|"copy one arch"| ECR["your private ECR repo<br/>(function's region)"]
+    ECR --> FN["Lambda function<br/>PackageType: Image<br/>arch: arm64 | x86_64"]
 ```
 
-Create the function with `--package-type Image` and point `--code ImageUri=…@<digest>` at the module image; the multi-arch manifest lets Lambda pull the arch matching the function's `--architectures`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET` and `CT_RULES_URI`) on the function. In production also set `CT_SOURCE_BUCKETS` and the three `CT_*_EXPECTED_BUCKET_OWNER` variables: the allowlist refuses events naming any other bucket, and `ExpectedBucketOwner` makes S3 reject a request to a bucket another account owns (bucket-name squatting, a deleted-and-recreated bucket). Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
+Lambda runs images only from Amazon ECR in the function's region, and [does not support multi-architecture images](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html). Verify the signature, then copy the one architecture the function uses:
+
+```sh
+SRC=ghcr.io/boogy/cloudtrail-rs:lambda-s3-1.2.3
+ECR=ACCOUNT.dkr.ecr.REGION.amazonaws.com/cloudtrail-rs:lambda-s3-1.2.3-arm64
+
+cosign verify "$SRC" \
+  --certificate-identity-regexp '^https://github.com/boogy/cloudtrail-rs/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker pull --platform linux/arm64 "$SRC"
+docker tag "$SRC" "$ECR"
+docker push --platform linux/arm64 "$ECR"   # prints the digest
+```
+
+Images up to and including 0.6.3 cannot start: `/bootstrap` lacks the executable bit.
+
+Create the function with `--package-type Image`, the matching `--architectures`, and `--code ImageUri=` set to the ECR repository `@<digest>`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET` and `CT_RULES_URI`) on the function. In production also set `CT_SOURCE_BUCKETS` and the three `CT_*_EXPECTED_BUCKET_OWNER` variables: the allowlist refuses events naming any other bucket, and `ExpectedBucketOwner` makes S3 reject a request to a bucket another account owns (bucket-name squatting, a deleted-and-recreated bucket). Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
 
 ## Required IAM actions
 
-Every binary needs these three, regardless of topology (confirmed against the SDK calls the adapters actually make in `crates/aws/src/*.rs`):
+Every binary needs these three, regardless of topology:
 
 **Source bucket (read):**
 
@@ -97,12 +113,22 @@ Every binary needs these three, regardless of topology (confirmed against the SD
 }
 ```
 
+```json
+{
+  "Effect": "Allow",
+  "Action": "s3:ListBucket",
+  "Resource": "arn:aws:s3:::SOURCE_BUCKET"
+}
+```
+
+Without `s3:ListBucket`, S3 answers a missing object with 403 instead of 404, so `behavior.on_missing_object: skip` never applies and the event is retried until the DLQ.
+
 **Destination bucket (write, including stream-mode multipart):**
 
 ```json
 {
   "Effect": "Allow",
-  "Action": ["s3:PutObject", "s3:CreateMultipartUpload", "s3:UploadPart", "s3:CompleteMultipartUpload", "s3:AbortMultipartUpload"],
+  "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
   "Resource": "arn:aws:s3:::DEST_BUCKET/*"
 }
 ```
@@ -119,13 +145,21 @@ Every binary needs these three, regardless of topology (confirmed against the SD
 ```
 
 ```json
-// s3://bucket/key.yaml  (S3ConfigSource: HeadObject for the cheap ETag re-check, GetObject to fetch)
+// s3://bucket/key.yaml  (s3:GetObject also authorizes the HeadObject version check)
 {
   "Effect": "Allow",
-  "Action": ["s3:GetObject", "s3:HeadObject"],
+  "Action": "s3:GetObject",
   "Resource": "arn:aws:s3:::CONFIG_BUCKET/key.yaml"
 }
 ```
+
+**SSE-KMS buckets and `SecureString` parameters** — with a customer managed key, the role also needs, on that key:
+
+| Key protects                      | Actions                               |
+| --------------------------------- | ------------------------------------- |
+| Source or rules bucket            | `kms:Decrypt`                         |
+| Destination bucket                | `kms:GenerateDataKey`, `kms:Decrypt` (multipart uploads need both) |
+| Rules parameter (`SecureString`)  | `kms:Decrypt`                         |
 
 `file://` needs no IAM grant — it is a local path, used by the CLI and tests, never by a deployed Lambda.
 
@@ -141,7 +175,7 @@ Every binary needs these three, regardless of topology (confirmed against the SD
 
 Standard Lambda basic-execution logging (`logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`) is also required for EMF metrics to reach CloudWatch, as with any Lambda function.
 
-The CLI's `filter`/`validate` S3 and SSM paths need the same read/write actions above, scoped to whatever bucket/prefix or parameter you point it at, under whatever credentials are active in your environment.
+The CLI's `filter`/`validate` S3 and SSM paths need the same actions above (an `s3://` batch `source` always needs `s3:ListBucket`), scoped to whatever bucket/prefix or parameter you point it at, under whatever credentials are active in your environment.
 
 ## Which build is running
 

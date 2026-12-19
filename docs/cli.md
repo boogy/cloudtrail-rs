@@ -12,15 +12,11 @@ Local/offline companion to the Lambda binaries — the same `Engine` and `core::
 ## Building
 
 ```sh
-cargo build --release -p cloudtrail-rs
-# binary at target/release/cloudtrail-rs
+cargo build --profile dist -p cloudtrail-rs
+# binary at target/dist/cloudtrail-rs
 ```
 
-Or pull the container image:
-
-```sh
-docker run --rm ghcr.io/boogy/cloudtrail-rs:cli-latest --help
-```
+Prebuilt binaries are on the GitHub Release and in the Homebrew tap. There is no CLI container image.
 
 ## URIs
 
@@ -104,6 +100,7 @@ Pass the deployment's settings document and a backfill selects and processes exa
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `source.include_key_regex`          | Which objects are **in scope**: batch mode enumerates by these two patterns, not by a hardcoded `.json.gz` rule. A named single file is always processed — you asked for that one object.                                                          |
 | `source.exclude_key_regex`          | See above; a key is in scope when it matches `include` and not `exclude`.                                                                                                                                                                          |
+| `source.allowed_buckets` | An `s3://` `source` naming any other bucket is refused before anything is read. Local sources are unaffected. |
 | `processing.mode`                   | `auto` \| `buffer` \| `stream`, per object, by the same rule the pipeline uses.                                                                                                                                                                    |
 | `processing.stream_threshold_bytes` | Compressed size above which `auto` streams. Local files carry their size; S3 objects do not, so they start in buffer mode.                                                                                                                         |
 | `processing.max_object_bytes`       | Buffer mode's memory cap (compressed fetch and decompressed body). In `auto`, an object over it is **retried through stream mode** — the same retry the Lambda performs — so nothing the Lambda handles fails a backfill. `mode: buffer` opts out. |

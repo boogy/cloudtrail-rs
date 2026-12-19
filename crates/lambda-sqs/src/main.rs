@@ -27,8 +27,12 @@ use cloudtrail_rs_core::ports::{ConfigSource, MetricsSink};
 use lambda_runtime::{LambdaEvent, service_fn};
 use serde_json::{Value, json};
 
-fn init_tracing() {
-    tracing_subscriber::fmt().json().with_target(false).init();
+fn init_tracing(filter: &str) {
+    tracing_subscriber::fmt()
+        .json()
+        .with_target(false)
+        .with_env_filter(filter)
+        .init();
 }
 
 /// Picks the `ConfigSource` adapter for `settings.rules.uri`'s scheme
@@ -81,13 +85,17 @@ fn batch_response(outcome: &BatchOutcome) -> Value {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     // ---- INIT: once per container ----
-    init_tracing();
+    let settings = Settings::load().await;
+    init_tracing(&match &settings {
+        Ok(s) => s.observability.log_filter(),
+        Err(_) => Observability::default().log_filter(),
+    });
     tracing::info!(
         version = cloudtrail_rs_core::build_info::VERSION,
         git_sha = cloudtrail_rs_core::build_info::GIT_SHA,
         "cloudtrail-rs starting"
     );
-    let settings = Arc::new(Settings::load().await?);
+    let settings = Arc::new(settings?);
     let sdk_conf = load_aws_config(BehaviorVersion::latest()).await;
     let store = Arc::new(build_store(&sdk_conf, &settings));
     let decoder = Arc::new(SqsEventDecoder::new(settings.sqs.body_format));

@@ -175,11 +175,11 @@ struct SrcObject {
 struct FilterConfig {
     processing: Processing,
     keys: KeyFilter,
+    source: Source,
     dry_run: bool,
     on_unrecognized: OnUnrecognizedObject,
     on_parse_error: OnParseError,
     on_object_too_large: OnObjectTooLarge,
-    source_owner: Option<String>,
     dest_owner: Option<String>,
     rules_owner: Option<String>,
 }
@@ -216,9 +216,9 @@ impl FilterConfig {
             on_unrecognized: behavior.on_unrecognized_object,
             on_parse_error: behavior.on_parse_error,
             on_object_too_large: behavior.on_object_too_large,
-            source_owner: source.expected_bucket_owner,
             dest_owner,
             rules_owner,
+            source,
         })
     }
 
@@ -593,10 +593,10 @@ async fn build_s3_if_needed(
 ) -> Option<S3ObjectStore> {
     if src.is_s3() || dst.is_s3() {
         let conf = load_aws_config(BehaviorVersion::latest()).await;
-        Some(
-            S3ObjectStore::new(&conf)
-                .with_expected_owners(cfg.source_owner.clone(), cfg.dest_owner.clone()),
-        )
+        Some(S3ObjectStore::new(&conf).with_expected_owners(
+            cfg.source.expected_bucket_owner.clone(),
+            cfg.dest_owner.clone(),
+        ))
     } else {
         None
     }
@@ -1037,9 +1037,14 @@ async fn cmd_filter(
     settings_path: Option<&Path>,
 ) -> anyhow::Result<()> {
     let cfg = FilterConfig::resolve(settings_path)?;
+    let src = Location::parse(source)?;
+    if let Location::S3 { bucket, .. } = &src
+        && !cfg.source.bucket_allowed(bucket)
+    {
+        anyhow::bail!("source bucket {bucket:?} is not in source.allowed_buckets");
+    }
     let (engine, _rule_set) = load_engine(rules_uri, cfg.rules_owner.clone()).await?;
 
-    let src = Location::parse(source)?;
     let dst = Location::parse(dest)?;
     let s3 = build_s3_if_needed(&src, &dst, &cfg).await;
 

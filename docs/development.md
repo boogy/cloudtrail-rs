@@ -115,7 +115,7 @@ GitHub generates the release's **"What's Changed"** section from the pull reques
 - **Tagging a branch.** v0.2.0 was tagged on `fix/aws-config-ring-http-client` before the squash-merge, so its range held eleven un-merged commits and zero merged PRs. The release shipped with nothing but a Full Changelog link.
 - **Pushing straight to `main`.** A commit that never had a PR has nothing to list, however good its message is.
 
-`make tag` enforces the first: it refuses to run off `main`, on a dirty tree, or when local `main` has drifted from `origin/main`. The second is a habit — everything lands by PR, and [`pr-label.yml`](../.github/workflows/pr-label.yml) labels each one from its conventional-commit title so it files under the right heading instead of "Other Changes".
+`make tag` enforces the first: it refuses to run off `main`, on a dirty tree, or when local `main` has drifted from `origin/main`. release.yml's `setup` job enforces it again, failing any tag whose commit is not on `main`, prereleases included. The second is a habit — everything lands by PR, and [`pr-label.yml`](../.github/workflows/pr-label.yml) labels each one from its conventional-commit title so it files under the right heading instead of "Other Changes".
 
 Everything after the tag is automated by [`.github/workflows/release.yml`](../.github/workflows/release.yml) — plain GitHub Actions, no goreleaser and no zig.
 
@@ -135,8 +135,9 @@ flowchart TD
     REL --> GH["GitHub Release<br/>(prerelease auto-detected from '-')"]
     REL --> ATT["attest-build-provenance<br/>over dist/*.zip, *.tar.gz, checksums.txt"]
     REL --> BREW["homebrew job<br/>push CLI cask → homebrew-tap<br/>(skipped on prerelease)"]
-    RAW --> IMG["images job (per module)<br/>Trivy per arch, fail on HIGH/CRITICAL"]
-    IMG --> PUSH["push multi-arch → GHCR + Docker Hub<br/>+ cosign manifest signature"]
+    RAW --> SCAN["scan job (per module)<br/>smoke test + Trivy per arch"]
+    SCAN -->|all modules pass| REL
+    SCAN -->|all modules pass| PUSH["images job: push multi-arch → GHCR + Docker Hub<br/>+ cosign manifest signature"]
 ```
 
 Details:
@@ -145,9 +146,10 @@ Details:
 - **build-macos** — the CLI's Apple Silicon (`aarch64-apple-darwin`) binary for the Homebrew cask, built on a **native `macos-14` runner** so `Security`/`CoreFoundation` link against the real Xcode SDK. This replaces the old zigbuild darwin cross-compile that failed for lack of a macOS SDK. Intel Macs are not targeted.
 - **Arches** — `aarch64-unknown-linux-musl` + `x86_64-unknown-linux-musl` for all four lambdas and the CLI, plus `aarch64-apple-darwin` for the CLI (Homebrew only).
 - **release** — merges every arch's archives (linux musl + darwin), writes one `checksums.txt`, cosign keyless `sign-blob`s it, then `softprops/action-gh-release` creates the GitHub Release with auto-generated notes (merged PRs since the previous tag + a Full Changelog link, like goreleaser's `changelog: use: github`); `prerelease` is set when the tag contains `-`. Provenance is attested over the archives + checksums.
-- **images** — one multi-arch image per module. `docker buildx` stitches both arches from the pre-built binaries via the COPY-only [`docker/Dockerfile.lambda`](../docker/Dockerfile.lambda) on `gcr.io/distroless/static-debian13` (no QEMU). Each arch is scanned with Trivy first; only a clean image is pushed as `<module>-<version>` and `<module>-latest` (latest only on non-prerelease) to GHCR + Docker Hub and signed by digest with cosign.
+- **scan** — builds each module's image for both arches, starts the amd64 one, and runs Trivy on both, failing on fixable HIGH/CRITICAL. `release` (and so `homebrew`) and `images` need every module to pass, so a failure publishes nothing.
+- **images** — one multi-arch image per module. `docker buildx` stitches both arches from the pre-built binaries via the COPY-only [`docker/Dockerfile.lambda`](../docker/Dockerfile.lambda) on `gcr.io/distroless/static-debian13` (no QEMU). Pushed as `<module>-<version>` and `<module>-latest` (latest only on non-prerelease) to GHCR + Docker Hub and signed by digest with cosign.
 - **homebrew** — renders the CLI cask from the darwin archive and pushes it to `github.com/<owner>/homebrew-tap` (`brew install <owner>/tap/cloudtrail-rs`), using the `HOMEBREW_TAP_TOKEN` PAT since the default `GITHUB_TOKEN` can't push to another repo. Skipped on prereleases so an `-rc` tag never moves the tap.
-- **Supply chain** — cosign keyless (needs `id-token: write`) for the checksums and the image manifests; `attest-build-provenance` for the archive artifacts; Trivy scans each module image before it is pushed and fails on fixable HIGH/CRITICAL.
+- **Supply chain** — cosign keyless (needs `id-token: write`) for the checksums and the image manifests; `attest-build-provenance` for the archive artifacts; Trivy scans the base image content, and a blocking `cargo deny check advisories` in `setup` covers the Rust crates, which Trivy cannot see inside a static binary. To ship despite an advisory, add it to `ignore` in `deny.toml` with a reason.
 
 Dry-run a release build locally before tagging (per target):
 

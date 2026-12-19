@@ -1377,3 +1377,28 @@ fn validate_warns_about_a_rule_with_only_negated_conditions() {
 
     std::fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn filter_settings_refuse_an_s3_source_outside_allowed_buckets() {
+    let path = temp_path("filter-allowed-buckets.yaml");
+    std::fs::write(
+        &path,
+        b"source:\n  allowed_buckets: [trail-bucket]\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: dest\n",
+    )
+    .unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .args(["filter", "s3://other-bucket/logs/", "out/"])
+        .args(["--rules", "/nonexistent-rules.yaml", "--settings"])
+        .arg(&path)
+        .assert()
+        .failure();
+    std::fs::remove_file(&path).unwrap();
+
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(
+        stderr.contains("\"other-bucket\" is not in source.allowed_buckets"),
+        "{stderr}"
+    );
+}
