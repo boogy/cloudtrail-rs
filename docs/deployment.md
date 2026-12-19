@@ -84,7 +84,9 @@ flowchart LR
 Lambda runs images only from Amazon ECR in the function's region, and [does not support multi-architecture images](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html). Verify the signature, then copy the one architecture the function uses:
 
 ```sh
-SRC=ghcr.io/boogy/cloudtrail-rs:lambda-s3-1.2.3
+TAG=ghcr.io/boogy/cloudtrail-rs:lambda-s3-1.2.3
+# Resolve the tag once, so the image verified is the image pulled.
+SRC="${TAG%:*}@$(docker buildx imagetools inspect "$TAG" --format '{{.Manifest.Digest}}')"
 ECR=ACCOUNT.dkr.ecr.REGION.amazonaws.com/cloudtrail-rs:lambda-s3-1.2.3-arm64
 
 cosign verify "$SRC" \
@@ -208,7 +210,7 @@ If you cannot enable `ReportBatchItemFailures` on the mapping for some reason, s
 
 `processing.max_object_bytes` bounds what **buffer mode** will hold in memory — both halves of it. The source object is read through a cap, so the fetch itself stops one byte past the limit instead of materializing an arbitrarily large object, and the decompressed body is capped again on the way out of the decoder. Whichever side reaches the limit first fails with `ObjectTooLarge`. (Capping the compressed read rejects nothing that would otherwise have survived: gzip output is never meaningfully larger than its input, so an object whose compressed size already exceeds the cap cannot decompress to under it.)
 
-Stream mode has no equivalent cap, and that is deliberate: it decompresses, filters and uploads in bounded-memory chunks, so there is no size at which it needs to refuse. The fail-open passthrough (`on_config_error: open` with no cached ruleset) and the unrecognized-object copy stream source to destination for the same reason — neither ever holds a whole object. The consequence is that `max_object_bytes` does not put a ceiling on what the pipeline will attempt:
+Stream mode has no equivalent cap, and that is deliberate: it decompresses, filters and uploads in chunks, holding a few records at a time, so there is no object size at which it needs to refuse. A single record is held whole, though, so one multi-gigabyte record can exhaust the function's memory. CloudTrail does not write such records; `source.allowed_buckets` and a write-restricted source bucket keep others out. The fail-open passthrough (`on_config_error: open` with no cached ruleset) and the unrecognized-object copy stream source to destination for the same reason — neither ever holds a whole object. The consequence is that `max_object_bytes` does not put a ceiling on what the pipeline will attempt:
 
 - **`mode: auto`** (the default) — an object that blows the cap in buffer mode is **retried through stream mode**, which succeeds. The cap is a mode-selection backstop, not a rejection: it catches the highly-compressible object whose compressed size sat below `stream_threshold_bytes` and routed it to buffer mode by mistake — or the object that arrived with no size at all, which `auto` routes to buffer mode on purpose (a missing size must never pick the unbounded path). Nothing is rejected for being large.
 - **`mode: buffer`** — the cap is a real rejection. An object over it fails with `ObjectTooLarge` on every redelivery: a poison pill, not a skip.

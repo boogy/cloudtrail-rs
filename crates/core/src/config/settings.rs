@@ -4,6 +4,9 @@
 //! injected `env` lookup — `Settings::load()` is the only place that closes
 //! over `std::env::var`, so tests never touch process-global state.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+
 use regex::{Regex, RegexBuilder};
 
 use crate::config::rules::REGEX_SIZE_LIMIT;
@@ -832,6 +835,42 @@ impl Settings {
         doc.validate()?;
         Ok(doc.into_settings())
     }
+
+    /// The `CT_*` names in `names` that no setting reads.
+    pub fn unknown_env(names: impl IntoIterator<Item = String>) -> Vec<String> {
+        let known = RefCell::new(HashSet::new());
+        let record = |key: &str| {
+            known.borrow_mut().insert(key.to_string());
+            None
+        };
+        // Cannot fail: every lookup returns `None`.
+        let _ = Document::default().apply_env(&record);
+        let known = known.into_inner();
+        let mut unknown: Vec<String> = names
+            .into_iter()
+            .filter(|n| n.starts_with("CT_") && !known.contains(n))
+            .collect();
+        unknown.sort();
+        unknown
+    }
+
+    /// Logs the effective security controls, and warns about every `CT_*`
+    /// variable in the process environment that no setting reads.
+    pub fn log_controls(&self) {
+        tracing::info!(
+            allowed_buckets = ?self.source.allowed_buckets,
+            source_owner = ?self.source.expected_bucket_owner,
+            destination_owner = ?self.destination.expected_bucket_owner,
+            rules_owner = ?self.rules.expected_bucket_owner,
+            on_config_error = ?self.behavior.on_config_error,
+            dry_run = self.behavior.dry_run,
+            "effective controls"
+        );
+        let names = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
+        for name in Self::unknown_env(names) {
+            tracing::warn!(name, "unknown CT_* variable ignored");
+        }
+    }
 }
 
 fn read_settings_uri(uri: &str) -> Result<Vec<u8>, ConfigError> {
@@ -1054,6 +1093,21 @@ mod tests {
         let err = Settings::from_parts(None, &no_env)
             .expect_err("no file and no CT_DEST_BUCKET must fail");
         assert!(matches!(err, crate::error::ConfigError::Parse(_)));
+    }
+
+    #[test]
+    fn unknown_env_reports_only_unread_ct_names() {
+        let names = [
+            "PATH",
+            "CT_SOURCE_ALLOWED_BUCKETS",
+            "CT_SOURCE_BUCKETS",
+            "CT_LOG_LEVEL",
+            "CT_DEST_BUKET",
+        ];
+        assert_eq!(
+            Settings::unknown_env(names.map(str::to_string)),
+            ["CT_DEST_BUKET", "CT_SOURCE_ALLOWED_BUCKETS"]
+        );
     }
 
     #[test]

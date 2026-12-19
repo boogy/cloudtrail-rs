@@ -32,6 +32,8 @@ flowchart LR
 
 For any given field: start from the built-in default, override with the settings file if present, then override with the `CT_*` env var if present. The right-most source that sets a value wins, so an env var overrides the file, and the file overrides the default.
 
+A `CT_*` variable that no setting reads (a typo) is ignored, with a warning in the Lambda log at cold start and from `validate-settings`. The Lambda also logs its effective controls at cold start, at `info` level: the bucket allowlist, the three expected owners, `on_config_error` and `dry_run`.
+
 ## The settings file
 
 `SETTINGS_URI` points at a YAML document shaped like [`examples/settings.example.yaml`](../examples/settings.example.yaml):
@@ -138,6 +140,8 @@ The filter is fail-open by default at every level, because a SIEM missing a log 
 A **record** that fails to parse is never dropped, in either processing mode, and no setting can change that. It is copied into the output and counted in `ParseErrors`. This includes a record that is a well-formed JSON span but fails a full decode — a lone UTF-16 surrogate escape, say.
 
 An **object** that fails to parse is the case `on_parse_error` governs. Under the `copy` default the source bytes are written to the destination key unchanged, `ObjectsCopiedUnparsed` is incremented, and the object is not failed; under `error` the object fails, and on SQS the message is re-driven and eventually DLQ'd. `copy` means a corrupt or non-CloudTrail object reaches the SIEM as-is rather than being held in a DLQ nobody reads; `error` means it never reaches the SIEM but is never silently accepted either. Choose `error` only if you actively work the DLQ.
+
+A verbatim copy is always labelled `Content-Encoding: gzip`, even when the source bytes are not gzip; a reader that honours the header will fail on those.
 
 Three things `on_parse_error` deliberately does not cover, because none is a parse failure:
 

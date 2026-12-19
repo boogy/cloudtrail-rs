@@ -367,6 +367,25 @@ fn validate_settings_accepts_defaults_via_env_only() {
 }
 
 #[test]
+fn validate_settings_warns_about_an_unknown_ct_variable() {
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate-settings")
+        .env("CT_DEST_BUCKET", "env-only-bucket")
+        .env("CT_RULES_URI", "file:///unused.yaml")
+        .env("CT_SOURCE_ALLOWED_BUCKETS", "logs")
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+
+    assert!(
+        stderr.contains("CT_SOURCE_ALLOWED_BUCKETS is not a known setting"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("CT_DEST_BUCKET"), "stderr: {stderr}");
+}
+
+#[test]
 fn validate_settings_accepts_a_valid_file() {
     let path = temp_path("validate-settings-good.yaml");
     std::fs::write(

@@ -77,6 +77,7 @@ async fn main() -> anyhow::Result<()> {
         "cloudtrail-rs starting"
     );
     let settings = Arc::new(settings?);
+    settings.log_controls();
     let sdk_conf = load_aws_config(BehaviorVersion::latest()).await;
     let store = Arc::new(build_store(&sdk_conf, &settings));
     let decoder = Arc::new(SnsEventDecoder::new());

@@ -15,11 +15,19 @@ pub enum ConfigUri {
 }
 
 impl ConfigUri {
-    /// Parses `uri`, rejecting any scheme other than the three above.
+    /// Parses `uri`, rejecting any other scheme and any empty component.
     pub fn parse(uri: &str) -> Result<Self, ConfigError> {
+        let required = |part: &str, name: &str| {
+            if part.trim().is_empty() {
+                return Err(ConfigError::Source(format!(
+                    "invalid config uri {uri:?}: empty {name}"
+                )));
+            }
+            Ok(part.to_string())
+        };
         if let Some(path) = uri.strip_prefix("ssm://") {
             return Ok(Self::Ssm {
-                path: path.to_string(),
+                path: required(path, "parameter name")?,
             });
         }
         if let Some(rest) = uri.strip_prefix("s3://") {
@@ -29,13 +37,13 @@ impl ConfigUri {
                 ))
             })?;
             return Ok(Self::S3 {
-                bucket: bucket.to_string(),
-                key: key.to_string(),
+                bucket: required(bucket, "bucket")?,
+                key: required(key, "key")?,
             });
         }
         if let Some(path) = uri.strip_prefix("file://") {
             return Ok(Self::File {
-                path: path.to_string(),
+                path: required(path, "path")?,
             });
         }
         Err(ConfigError::Source(format!(
@@ -95,6 +103,20 @@ mod tests {
         let err = ConfigUri::parse("http://example.com/rules.yaml")
             .expect_err("unknown scheme must be rejected");
         assert!(matches!(err, ConfigError::Source(_)));
+    }
+
+    #[test]
+    fn rejects_an_empty_component_in_every_scheme() {
+        for (uri, part) in [
+            ("ssm://", "parameter name"),
+            ("s3:///rules.yaml", "bucket"),
+            ("s3://bucket/", "key"),
+            ("s3:// /rules.yaml", "bucket"),
+            ("file://", "path"),
+        ] {
+            let err = ConfigUri::parse(uri).expect_err(uri).to_string();
+            assert!(err.contains(&format!("empty {part}")), "{uri}: {err}");
+        }
     }
 
     #[test]

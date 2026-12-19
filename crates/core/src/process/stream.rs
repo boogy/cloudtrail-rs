@@ -14,7 +14,7 @@
 //! any error) is aborted by failing the *reader* `put_stream` reads from, since
 //! the call is already in flight by the time the outcome is known.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
@@ -40,6 +40,8 @@ use crate::model::PutMeta;
 use crate::ports::ObjectStore;
 
 const INPUT_CHUNK_BYTES: usize = 64 * 1024;
+/// `serde_json` reads an `io::Read` one byte at a time.
+const DECODED_BUFFER_BYTES: usize = 64 * 1024;
 const INPUT_CHANNEL_CAPACITY: usize = 4;
 const RECORD_CHANNEL_CAPACITY: usize = 16;
 const OUTPUT_CHANNEL_CAPACITY: usize = 4;
@@ -347,7 +349,8 @@ impl<'de> Visitor<'de> for EnvelopeVisitor<'_> {
 fn extract_records(reader: ChannelSyncRead, tx: mpsc::Sender<StreamMsg>) {
     let transport_error = Arc::clone(&reader.transport_error);
     let gz = MultiGzDecoder::new(reader);
-    let mut deserializer = serde_json::Deserializer::from_reader(gz);
+    let mut deserializer =
+        serde_json::Deserializer::from_reader(BufReader::with_capacity(DECODED_BUFFER_BYTES, gz));
     let parsed = deserializer.deserialize_any(EnvelopeVisitor { tx: &tx });
 
     // `end()` is what makes stream mode's integrity checking equal to buffer
