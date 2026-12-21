@@ -415,7 +415,7 @@ fn validate_settings_shows_the_rules_owner_unused_for_non_s3_rules() {
     let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
 
     assert!(
-        stdout.contains("rules.expected_bucket_owner:       not used (rules.uri is not s3://)"),
+        stdout.contains("rules.expected_bucket_owner:       not used by the Lambdas"),
         "stdout: {stdout}"
     );
 }
@@ -463,6 +463,27 @@ fn filter_with_settings_warns_about_an_unknown_ct_variable() {
     );
 
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn filter_without_settings_refuses_ct_variables_it_would_ignore() {
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .args(["filter", "/nonexistent/in", "/nonexistent/out"])
+        .args(["--rules", "/nonexistent/rules.yaml"])
+        .env("CT_SOURCE_BUCKETS", "trail-prod")
+        .env("CT_DRY_RUN", "true")
+        .assert();
+    let output = assert.get_output();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "CT_DRY_RUN, CT_SOURCE_BUCKETS set, but CT_* variables apply only with --settings"
+        ),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

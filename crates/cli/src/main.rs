@@ -186,10 +186,23 @@ struct FilterConfig {
 
 impl FilterConfig {
     /// `Some(path)` runs the document through the production
-    /// `Settings::from_parts` validation; `None` is built-in defaults. Defaults
-    /// come from the same `Default` impls rather than `from_parts`, which
-    /// requires a `destination.bucket` a CLI run has no use for.
+    /// `Settings::from_parts` validation; `None` is built-in defaults, refused
+    /// while any `CT_*` variable is set, since none of them would apply.
     fn resolve(path: Option<&Path>) -> anyhow::Result<Self> {
+        if path.is_none() {
+            let mut set: Vec<String> = std::env::vars_os()
+                .filter_map(|(k, _)| k.into_string().ok())
+                .filter(|k| k.starts_with("CT_"))
+                .collect();
+            if !set.is_empty() {
+                set.sort();
+                anyhow::bail!(
+                    "{} set, but CT_* variables apply only with --settings; \
+                     pass --settings or unset them",
+                    set.join(", ")
+                );
+            }
+        }
         let (source, processing, behavior, dest_owner, rules_owner) = match path {
             Some(p) => {
                 let s = load_and_validate_settings(Some(p))?;
@@ -1272,7 +1285,10 @@ fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         &settings.rules.expected_bucket_owner,
     ) {
         (Some(o), _) => o.to_string(),
-        (None, Some(_)) => "not used (rules.uri is not s3://)".to_string(),
+        (None, Some(_)) => {
+            "not used by the Lambdas (rules.uri is not s3://); filter sends it to an s3:// --rules"
+                .to_string()
+        }
         (None, None) => "not checked".to_string(),
     };
     println!("  rules.expected_bucket_owner:       {rules_owner}");
