@@ -18,6 +18,10 @@ use crate::error::ConfigError;
 /// `EntityTooSmall` mid-object, so it is rejected at config load.
 const S3_MIN_MULTIPART_PART_BYTES: u64 = 5 * 1024 * 1024;
 
+/// S3's hard maximum for one multipart part; each in-flight part is one buffer
+/// of this size.
+const S3_MAX_MULTIPART_PART_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
 /// Highest gzip level `flate2`'s `rust_backend` accepts. A higher one panics
 /// inside `buffer_run`/`stream_run` on the first object — not at init — so it
 /// is rejected at config load.
@@ -705,6 +709,20 @@ impl Document {
             )));
         }
 
+        if self.destination.key_prefix.is_empty()
+            && self
+                .source
+                .allowed_buckets
+                .contains(&self.destination.bucket)
+        {
+            return Err(ConfigError::Parse(format!(
+                "destination.bucket {:?} is also in source.allowed_buckets and \
+                 destination.key_prefix is empty: every object would be written onto itself. \
+                 Set a key_prefix or use another destination bucket",
+                self.destination.bucket
+            )));
+        }
+
         if !LOG_LEVELS
             .iter()
             .any(|l| l.eq_ignore_ascii_case(&self.observability.log_level))
@@ -797,6 +815,13 @@ impl Document {
                  bytes (5 MiB) for a non-final multipart part: CompleteMultipartUpload would \
                  fail with EntityTooSmall mid-object, after bytes are already uploaded",
                 self.processing.multipart_part_bytes, S3_MIN_MULTIPART_PART_BYTES
+            )));
+        }
+        if self.processing.multipart_part_bytes > S3_MAX_MULTIPART_PART_BYTES {
+            return Err(ConfigError::Parse(format!(
+                "processing.multipart_part_bytes ({} bytes) is above S3's maximum of {} bytes \
+                 (5 GiB) for a multipart part",
+                self.processing.multipart_part_bytes, S3_MAX_MULTIPART_PART_BYTES
             )));
         }
 
@@ -1370,6 +1395,36 @@ mod tests {
         let settings = Settings::from_parts(Some(yaml), &no_env)
             .expect("multipart_part_bytes exactly at S3's 5 MiB minimum must be accepted");
         assert_eq!(settings.processing.multipart_part_bytes, 5_242_880);
+    }
+
+    #[test]
+    fn rejects_multipart_part_bytes_above_s3_maximum() {
+        let yaml =
+            b"version: 1\nrules:\n  uri: file:///r.yaml\nsource:\n  allowed_buckets: [t]\ndestination:\n  bucket: b\nprocessing:\n  multipart_part_bytes: 5368709121\n";
+        let err = Settings::from_parts(Some(yaml), &no_env).unwrap_err();
+        assert!(err.to_string().contains("multipart_part_bytes"), "{err}");
+    }
+
+    #[test]
+    fn accepts_multipart_part_bytes_at_s3_maximum_boundary() {
+        let yaml =
+            b"version: 1\nrules:\n  uri: file:///r.yaml\nsource:\n  allowed_buckets: [t]\ndestination:\n  bucket: b\nprocessing:\n  multipart_part_bytes: 5368709120\n";
+        Settings::from_parts(Some(yaml), &no_env).unwrap();
+    }
+
+    #[test]
+    fn rejects_destination_in_allowed_buckets_without_a_key_prefix() {
+        let yaml =
+            b"version: 1\nrules:\n  uri: file:///r.yaml\nsource:\n  allowed_buckets: [t, b]\ndestination:\n  bucket: b\n";
+        let err = Settings::from_parts(Some(yaml), &no_env).unwrap_err();
+        assert!(err.to_string().contains("key_prefix"), "{err}");
+    }
+
+    #[test]
+    fn accepts_destination_in_allowed_buckets_with_a_key_prefix() {
+        let yaml =
+            b"version: 1\nrules:\n  uri: file:///r.yaml\nsource:\n  allowed_buckets: [b]\ndestination:\n  bucket: b\n  key_prefix: filtered/\n";
+        Settings::from_parts(Some(yaml), &no_env).unwrap();
     }
 
     fn with_log_level(level: &str) -> Result<Settings, ConfigError> {
