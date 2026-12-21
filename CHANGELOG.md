@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **`cli filter` refuses a source key that would collide on a local destination** (`a//b`, `a/./b`). It mapped onto the same file as `a/b` and silently overwrote it.
+- **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through.
+- **`cli filter` skips non-regular files in a local source tree.** A FIFO hung the run.
+- The Lambda container image runs as a non-root user (65532) outside Lambda.
 - **Stream mode stops reading the source when the upload fails.** It used to download and decompress the rest of the object first, which on a large object could run the Lambda into its timeout (failing a whole SQS batch instead of one item).
 - **Buffer mode no longer builds a JSON tree for a non-envelope object.** Up to `max_object_bytes` (128 MiB) of valid JSON without a `Records` array was parsed into a `serde_json::Value` just to be discarded, multiplying its memory. It is now checked the way stream mode checks it, so deep nesting, a lone surrogate or invalid UTF-8 outside `Records` is `Unrecognized` in both modes.
 - **BREAKING: `rules.uri` has no default and is required** (settings file or `CT_RULES_URI`). The old default, `s3://sec-config/cloudtrail/rules.yaml`, named a bucket anyone could register; a deployment that forgot the setting would load exclusion rules from it.
