@@ -38,7 +38,7 @@ async fn real_bootstrap_binary_filters_an_sns_notification_end_to_end() {
     ministack::delete_object(&s3, DEST_BUCKET, key).await;
 
     let api = FakeRuntimeApi::start(&[sns_event(SRC_BUCKET, key, gzipped.len() as u64)]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sns"), &api.addr(), &env);
 
     let response = lambda.expect_one_response(&api, TIMEOUT);
@@ -74,7 +74,7 @@ async fn key_prefix_env_override_reaches_the_destination_key() {
     ministack::delete_object(&s3, DEST_BUCKET, &prefixed).await;
 
     let api = FakeRuntimeApi::start(&[sns_event(SRC_BUCKET, key, gzipped.len() as u64)]);
-    let mut env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let mut env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     env.push(("CT_KEY_PREFIX", "filtered/".to_string()));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sns"), &api.addr(), &env);
 

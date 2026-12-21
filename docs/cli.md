@@ -65,7 +65,7 @@ cloudtrail-rs validate-settings examples/settings.example.yaml
 #   behavior.on_object_too_large:      Stream
 #   destination.bucket:                YOUR-DESTINATION-BUCKET
 #   rules.uri:                         s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml
-#   source.allowed_buckets:            any bucket
+#   source.allowed_buckets:            YOUR-CLOUDTRAIL-BUCKET
 #   source.expected_bucket_owner:      not checked
 #   destination.expected_bucket_owner: not checked
 #   rules.expected_bucket_owner:       not checked

@@ -43,7 +43,7 @@ version: 1 # integer schema marker — must equal 1 (see note below)
 source:
   include_key_regex: "\\.json\\.gz$"
   exclude_key_regex: "(/CloudTrail-Digest/|/CloudTrail-Insight/|/$)"
-  allowed_buckets: [] # [] => any bucket; set to your trail bucket(s)
+  allowed_buckets: [YOUR-CLOUDTRAIL-BUCKET] # required (or CT_SOURCE_BUCKETS)
   expected_bucket_owner: null # 12-digit account id; S3 rejects reads from a bucket another account owns
 destination:
   bucket: YOUR-DESTINATION-BUCKET # required (or CT_DEST_BUCKET)
@@ -105,7 +105,7 @@ observability:
 | `CT_SQS_BODY_FORMAT`              | `sqs.body_format`                   | `auto` \| `s3` \| `sns` — set explicitly to skip the SQS body-shape sniff. A body that does not match the format you declared fails the message (it is redelivered, then DLQ'd) rather than acking with zero objects.                              | `auto`                     |
 | `CT_RULES_URI`                    | `rules.uri`                         | `ssm://` \| `s3://` \| `file://` location of the exclusion-rules document. **Required** (here or in the file). An `s3://` object over 4 MiB fails to load.                                                                                                                                     | —                          |
 | `CT_RULES_EXPECTED_BUCKET_OWNER`  | `rules.expected_bucket_owner`       | 12-digit account id sent as `ExpectedBucketOwner` on `s3://` rules reads; unused, and not logged as a control, for other schemes.                                                                                                                                                                          | none                       |
-| `CT_SOURCE_BUCKETS`               | `source.allowed_buckets`            | Comma-separated source bucket allowlist. An object from any other bucket fails without being read. Unset = any bucket; set but blank is an error.                                                                                                                             | empty                      |
+| `CT_SOURCE_BUCKETS`               | `source.allowed_buckets`            | Comma-separated source bucket allowlist. **Required** (here or in the file). An object from any other bucket fails without being read; set but blank is an error.                                                                                                                             | —                          |
 | `CT_SOURCE_EXPECTED_BUCKET_OWNER` | `source.expected_bucket_owner`      | 12-digit account id sent as `ExpectedBucketOwner` on every source read.                                                                                                                                                                            | none                       |
 | `CT_DEST_EXPECTED_BUCKET_OWNER`   | `destination.expected_bucket_owner` | 12-digit account id sent as `ExpectedBucketOwner` on every destination write.                                                                                                                                                                      | none                       |
 | `CT_RULES_TTL_SECONDS`            | `rules.ttl_seconds`                 | Cache TTL before revalidating the rules document.                                                                                                                                                                                                  | `300`                      |

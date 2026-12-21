@@ -42,7 +42,7 @@ async fn real_bootstrap_binary_processes_an_sqs_batch_and_reports_no_failures() 
 
     let event = sqs_event_with_s3_body("msg-1", SRC_BUCKET, key, gzipped.len() as u64);
     let api = FakeRuntimeApi::start(&[event]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sqs"), &api.addr(), &env);
 
     let response = lambda.expect_one_response(&api, TIMEOUT);
@@ -77,7 +77,7 @@ async fn missing_object_is_reported_as_a_partial_batch_failure() {
 
     let event = sqs_event_with_s3_body("msg-doomed", SRC_BUCKET, missing_key, 1024);
     let api = FakeRuntimeApi::start(&[event]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sqs"), &api.addr(), &env);
 
     let response = lambda.expect_one_response(&api, TIMEOUT);
@@ -113,7 +113,7 @@ async fn sns_wrapped_message_bodies_are_decoded_when_configured() {
 
     let event = sqs_event_with_sns_body("msg-sns", SRC_BUCKET, key, gzipped.len() as u64);
     let api = FakeRuntimeApi::start(&[event]);
-    let mut env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let mut env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     env.push(("CT_SQS_BODY_FORMAT", "sns".to_string()));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sqs"), &api.addr(), &env);
 
@@ -154,7 +154,7 @@ async fn a_warm_container_serves_a_second_invocation() {
         })
         .collect();
     let api = FakeRuntimeApi::start(&events);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sqs"), &api.addr(), &env);
 
     let outcomes = lambda.wait_for_outcomes(&api, 2, TIMEOUT);

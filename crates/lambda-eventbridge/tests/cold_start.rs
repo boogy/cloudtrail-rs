@@ -38,7 +38,7 @@ async fn real_bootstrap_binary_filters_an_eventbridge_event_end_to_end() {
     ministack::delete_object(&s3, DEST_BUCKET, key).await;
 
     let api = FakeRuntimeApi::start(&[eventbridge_event(SRC_BUCKET, key, gzipped.len() as u64)]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     let mut lambda = LambdaProcess::spawn(
         env!("CARGO_BIN_EXE_bootstrap-eventbridge"),
         &api.addr(),
@@ -81,6 +81,7 @@ async fn real_bootstrap_binary_reads_a_file_ruleset() {
 
     let api = FakeRuntimeApi::start(&[eventbridge_event(SRC_BUCKET, key, gzipped.len() as u64)]);
     let env = lambda_env(
+        SRC_BUCKET,
         DEST_BUCKET,
         &format!("file://{}", rules_path.to_string_lossy()),
     );
@@ -116,7 +117,7 @@ async fn dry_run_writes_no_destination_object() {
     ministack::delete_object(&s3, DEST_BUCKET, key).await;
 
     let api = FakeRuntimeApi::start(&[eventbridge_event(SRC_BUCKET, key, gzipped.len() as u64)]);
-    let mut env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let mut env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     env.push(("CT_DRY_RUN", "true".to_string()));
     let mut lambda = LambdaProcess::spawn(
         env!("CARGO_BIN_EXE_bootstrap-eventbridge"),

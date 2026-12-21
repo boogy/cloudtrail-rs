@@ -133,6 +133,7 @@ mod tests {
         let env = |k: &str| {
             match k {
                 "CT_DEST_BUCKET" => Some("dest"),
+                "CT_SOURCE_BUCKETS" => Some("trail-bucket"),
                 "CT_RULES_URI" => Some("file:///rules.yaml"),
                 "CT_MULTIPART_PART_BYTES" => Some("16777216"),
                 "CT_SOURCE_EXPECTED_BUCKET_OWNER" => Some("111111111111"),

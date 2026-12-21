@@ -63,7 +63,7 @@ async fn a_real_eventbridge_object_created_event_drives_the_eventbridge_lambda()
     assert_eq!(event["detail-type"], "Object Created");
 
     let api = FakeRuntimeApi::start(&[event]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     let mut lambda = LambdaProcess::spawn(
         env!("CARGO_BIN_EXE_bootstrap-eventbridge"),
         &api.addr(),
