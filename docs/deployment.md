@@ -190,6 +190,13 @@ Whoever can change the rules can suppress audit records, within one config TTL. 
 
 The function's own role needs only the read actions above for its rules. Alert from the unfiltered trail, not from this tool's output, so that no rule can hide the change.
 
+## Protect the source bucket
+
+The function reads the **current** version of the key an event names, not the version in the event. CloudTrail never overwrites a log file, but anyone else who can write to the bucket could replace or delete one before it is processed (SQS backlog, retry, DLQ redrive), or overwrite it later and replace the delivered copy.
+
+- Allow `s3:PutObject`, `s3:DeleteObject` and `s3:DeleteObjectVersion` on the log prefix only to CloudTrail and your retention process.
+- Enable versioning on the source and destination buckets, so the original survives an overwrite or a delete.
+
 ## Which build is running
 
 Every Lambda logs its version and commit SHA once at cold start, as the first structured line of each new container's log stream:
@@ -214,6 +221,14 @@ Every Lambda logs its version and commit SHA once at cold start, as the first st
 `lambda-sqs` returns `{"batchItemFailures":[...]}` built from the pipeline's per-object failures, so the event source mapping re-drives only the messages that actually failed. **If `ReportBatchItemFailures` is not enabled on the event source mapping, this response is silently ignored** and Lambda deletes the _entire_ batch on any `Ok` return — including the messages whose objects failed to process. That is silent, unrecoverable data loss: the source object is never retried and nothing shows up as an error.
 
 If you cannot enable `ReportBatchItemFailures` on the mapping for some reason, set `CT_PARTIAL_BATCH_FAILURES=false` (`behavior.partial_batch_failures: false`). This fails the **whole batch** on any single-item failure instead of silently discarding a partial one — worse throughput under errors, but no silent loss. `partial_batch_failures: true` (the default) is only safe when `ReportBatchItemFailures` is actually enabled on the mapping.
+
+### Sizing the queue
+
+A function timeout returns no response, so partial batch responses cannot help: the **whole batch** is retried, including messages already done. Reprocessing them is safe (same destination key), but their receive counts rise and they can reach the DLQ along with the slow one.
+
+- **Batch size:** small enough that a full batch of your largest objects finishes within the function timeout. `1` stops one slow object from affecting others.
+- **Visibility timeout:** at least six times the function timeout, plus `MaximumBatchingWindowInSeconds` if set ([AWS guidance](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)).
+- **DLQ:** configure one with `maxReceiveCount` of at least 5 and a longer retention than the source queue, and alarm on its depth. Without one, a message that keeps failing is lost when its retention expires.
 
 ## `max_object_bytes` is a buffer-mode cap, not a size limit
 
