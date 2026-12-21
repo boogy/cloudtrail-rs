@@ -14,12 +14,16 @@ use cloudtrail_rs_core::ports::ConfigSource;
 
 use crate::http_client::{CONFIG_OPERATION_TIMEOUT, config_timeouts, ring_http_client};
 
+/// Largest rules object `fetch` reads; anything bigger is an error.
+pub const MAX_RULES_BYTES: usize = 4 << 20;
+
 pub struct S3ConfigSource {
     client: Client,
     bucket: String,
     key: String,
     expected_owner: Option<String>,
     fetch_timeout: Duration,
+    max_bytes: usize,
 }
 
 impl S3ConfigSource {
@@ -41,6 +45,7 @@ impl S3ConfigSource {
             key: key.into(),
             expected_owner: None,
             fetch_timeout: CONFIG_OPERATION_TIMEOUT,
+            max_bytes: MAX_RULES_BYTES,
         }
     }
 
@@ -51,7 +56,7 @@ impl S3ConfigSource {
     }
 
     async fn get_object(&self) -> Result<(Vec<u8>, VersionTag), ConfigError> {
-        let out = self
+        let mut out = self
             .client
             .get_object()
             .bucket(&self.bucket)
@@ -64,13 +69,22 @@ impl S3ConfigSource {
             .e_tag()
             .ok_or_else(|| ConfigError::Source("GetObject response missing ETag".to_string()))?
             .to_string();
-        let bytes = out
-            .body
-            .collect()
-            .await
-            .map_err(|e| ConfigError::Source(format!("reading config object body: {e}")))?
-            .into_bytes();
-        Ok((bytes.to_vec(), VersionTag::Etag(etag)))
+        let too_large =
+            || ConfigError::Source(format!("config object exceeds {} bytes", self.max_bytes));
+        let declared = out.content_length().unwrap_or(0);
+        if usize::try_from(declared).map_or(true, |n| n > self.max_bytes) {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(declared).unwrap_or(0));
+        while let Some(chunk) = out.body.next().await {
+            let chunk = chunk
+                .map_err(|e| ConfigError::Source(format!("reading config object body: {e}")))?;
+            if bytes.len() + chunk.len() > self.max_bytes {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((bytes, VersionTag::Etag(etag)))
     }
 }
 
@@ -182,5 +196,39 @@ mod tests {
 
         assert_eq!(bytes, b"{}".to_vec());
         assert!(matches!(version, VersionTag::Etag(t) if t == "\"abc123\""));
+    }
+
+    async fn fetch_capped(content_length: Option<i64>, body: &'static [u8]) -> String {
+        let rule = mock!(Client::get_object).then_output(move || {
+            GetObjectOutput::builder()
+                .e_tag("\"a\"")
+                .set_content_length(content_length)
+                .body(ByteStream::from_static(body))
+                .build()
+        });
+        let client = mock_client!(aws_sdk_s3, RuleMode::Sequential, &[&rule]);
+        let mut source = S3ConfigSource::from_client(client, "b", "rules.json");
+        source.max_bytes = 4;
+        match source.fetch().await {
+            Ok(_) => "ok".to_string(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_rejects_a_declared_length_over_the_cap() {
+        let err = fetch_capped(Some(5), b"{}").await;
+        assert!(err.contains("exceeds 4 bytes"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn fetch_rejects_a_body_over_the_cap_without_a_length() {
+        let err = fetch_capped(None, b"{\"a\":1}").await;
+        assert!(err.contains("exceeds 4 bytes"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn fetch_accepts_a_body_at_the_cap() {
+        assert_eq!(fetch_capped(Some(4), b"{  }").await, "ok");
     }
 }

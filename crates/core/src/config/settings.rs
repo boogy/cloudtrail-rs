@@ -860,6 +860,14 @@ impl Settings {
         unknown
     }
 
+    /// `rules.expected_bucket_owner`, only when it is enforced: `rules.uri` is `s3://`.
+    pub fn rules_owner(&self) -> Option<&str> {
+        match ConfigUri::parse(&self.rules.uri) {
+            Ok(ConfigUri::S3 { .. }) => self.rules.expected_bucket_owner.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Logs the effective security controls, and warns about every `CT_*`
     /// variable in the process environment that no setting reads.
     pub fn log_controls(&self) {
@@ -867,7 +875,7 @@ impl Settings {
             allowed_buckets = ?self.source.allowed_buckets,
             source_owner = ?self.source.expected_bucket_owner,
             destination_owner = ?self.destination.expected_bucket_owner,
-            rules_owner = ?self.rules.expected_bucket_owner,
+            rules_owner = ?self.rules_owner(),
             on_config_error = ?self.behavior.on_config_error,
             dry_run = self.behavior.dry_run,
             "effective controls"
@@ -1081,6 +1089,23 @@ mod tests {
             s.rules.expected_bucket_owner.as_deref(),
             Some("777788889999")
         );
+    }
+
+    #[test]
+    fn the_rules_owner_is_enforced_only_for_s3_rules() {
+        for (uri, want) in [
+            ("s3://cfg/rules.yaml", Some("777788889999")),
+            ("ssm:///ct/rules", None),
+            ("file:///r.yaml", None),
+        ] {
+            let env = env_map(&[
+                ("CT_DEST_BUCKET", "b"),
+                ("CT_RULES_URI", uri),
+                ("CT_RULES_EXPECTED_BUCKET_OWNER", "777788889999"),
+            ]);
+            let s = Settings::from_parts(None, &|k| env.get(k).cloned()).expect("must load");
+            assert_eq!(s.rules_owner(), want, "{uri}");
+        }
     }
 
     #[test]

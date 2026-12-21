@@ -31,13 +31,12 @@ struct State<T> {
 
 /// Wait after a failed refresh while a cached value still serves; capped at `ttl`.
 const FAILURE_BACKOFF: Duration = Duration::from_secs(10);
-/// The same wait with nothing cached, when every object is failing meanwhile.
-const EMPTY_FAILURE_BACKOFF: Duration = Duration::from_secs(1);
 
 /// Caches one compiled `T`, refreshed from `src` at most once per `ttl`.
 ///
 /// - No cached value yet: `get()` does a full fetch + compile (there is
-///   nothing cheaper to check against), at most once per second on failure.
+///   nothing cheaper to check against), and retries on every call until one
+///   succeeds.
 /// - Cached and within `ttl`: `get()` touches neither the source nor the
 ///   compile fn.
 /// - Cached and past `ttl`: `version()` is checked first; a match resets the
@@ -45,8 +44,8 @@ const EMPTY_FAILURE_BACKOFF: Duration = Duration::from_secs(1);
 ///   fetch + compile.
 /// - Any refresh failure (`version()` or `fetch()`/`compile` erroring) keeps
 ///   the previously cached value, if any, counts a `ConfigLoadErrors`, logs
-///   the error, and suppresses further attempts for `min(ttl, 10s)`, or
-///   `min(ttl, 1s)` with nothing cached.
+///   the error, and, with a value cached, suppresses further attempts for
+///   `min(ttl, 10s)`.
 pub struct ConfigStore<T> {
     src: Arc<dyn ConfigSource>,
     ttl: Duration,
@@ -140,12 +139,9 @@ impl<T: Clone + Send + Sync> ConfigStore<T> {
         self.metrics.add_config_load_errors(1);
         tracing::error!(error = %e, "rules refresh failed; keeping the cached ruleset, if any");
         let mut state = self.state.lock().expect("ConfigStore mutex poisoned");
-        let backoff = if state.cached.is_some() {
-            FAILURE_BACKOFF
-        } else {
-            EMPTY_FAILURE_BACKOFF
-        };
-        state.retry_at = Some(Instant::now() + self.ttl.min(backoff));
+        if state.cached.is_some() {
+            state.retry_at = Some(Instant::now() + self.ttl.min(FAILURE_BACKOFF));
+        }
     }
 
     async fn fetch_and_compile(&self) -> Result<(T, VersionTag), ConfigError> {
@@ -375,8 +371,34 @@ mod tests {
         assert_eq!(compiles.load(Ordering::SeqCst), 1);
     }
 
+    fn expired() -> Instant {
+        Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("monotonic clock past 1s")
+    }
+
     #[tokio::test]
     async fn a_failed_refresh_backs_off_instead_of_retrying_every_call() {
+        let src = Arc::new(StaticConfigSource::new(
+            b"v1".to_vec(),
+            VersionTag::Version(2),
+        ));
+        let store = ConfigStore::new(
+            src.clone(),
+            Duration::from_millis(500),
+            counting_compile(Arc::new(AtomicUsize::new(0))),
+            Arc::new(Metrics::default()),
+        );
+        store.store("v0".to_string(), VersionTag::Version(1), expired());
+
+        src.fail_next_version();
+        assert_eq!(store.get().await.as_deref(), Some("v0"));
+        assert_eq!(store.get().await.as_deref(), Some("v0"));
+        assert_eq!(src.version_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn with_nothing_cached_every_call_retries() {
         let src = Arc::new(StaticConfigSource::new(
             b"v1".to_vec(),
             VersionTag::Version(1),
@@ -390,12 +412,12 @@ mod tests {
 
         src.fail_next_fetch();
         assert_eq!(store.get().await, None);
-        assert_eq!(store.get().await, None);
-        assert_eq!(src.fetch_calls(), 1);
+        assert_eq!(store.get().await.as_deref(), Some("v1"));
+        assert_eq!(src.fetch_calls(), 2);
     }
 
     #[tokio::test]
-    async fn the_backoff_is_short_until_something_is_cached() {
+    async fn the_backoff_is_armed_only_once_something_is_cached() {
         let src = Arc::new(StaticConfigSource::new(
             b"v1".to_vec(),
             VersionTag::Version(1),
@@ -416,11 +438,11 @@ mod tests {
 
         src.fail_next_fetch();
         store.get().await;
-        assert!(wait() <= EMPTY_FAILURE_BACKOFF);
+        assert!(store.state.lock().unwrap().retry_at.is_none());
 
         store.store("v1".to_string(), VersionTag::Version(1), Instant::now());
         store.fail(&ConfigError::Parse("boom".to_string()));
-        assert!(wait() > EMPTY_FAILURE_BACKOFF);
+        assert!(wait() > Duration::from_secs(9) && wait() <= FAILURE_BACKOFF);
     }
 
     struct SlowFailingSource(AtomicUsize);
@@ -428,13 +450,13 @@ mod tests {
     #[async_trait::async_trait]
     impl ConfigSource for SlowFailingSource {
         async fn fetch(&self) -> Result<(Vec<u8>, VersionTag), ConfigError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(400));
-            Err(ConfigError::Parse("slow failure".to_string()))
+            unreachable!("version() never succeeds")
         }
 
         async fn version(&self) -> Result<VersionTag, ConfigError> {
-            unreachable!("nothing is ever cached")
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(400));
+            Err(ConfigError::Parse("slow failure".to_string()))
         }
     }
 
@@ -447,6 +469,7 @@ mod tests {
             counting_compile(Arc::new(AtomicUsize::new(0))),
             Arc::new(Metrics::default()),
         );
+        store.store("v0".to_string(), VersionTag::Version(1), expired());
 
         store.get().await;
         store.get().await;

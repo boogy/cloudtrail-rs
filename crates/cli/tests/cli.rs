@@ -288,6 +288,43 @@ rules:
     std::fs::remove_dir_all(&out_dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn filter_directory_reads_symlinked_files_and_skips_symlinked_directories() {
+    let in_dir = temp_path("filter-symlink-in");
+    let out_dir = temp_path("filter-symlink-out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    std::fs::write(
+        in_dir.join("a.json.gz"),
+        gzip_bytes(br#"{"Records":[{"eventName":"ConsoleLogin"}]}"#),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("a.json.gz", in_dir.join("link.json.gz")).unwrap();
+    std::os::unix::fs::symlink(".", in_dir.join("loop")).unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(&in_dir)
+        .arg(&out_dir)
+        .arg("--rules")
+        .arg(example_rules_path())
+        .assert();
+    let output = assert.get_output();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out_dir.join("a.json.gz").exists());
+    assert!(out_dir.join("link.json.gz").exists());
+    assert!(!out_dir.join("loop").exists());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("skipping symlinked directory"));
+
+    std::fs::remove_dir_all(&in_dir).unwrap();
+    std::fs::remove_dir_all(&out_dir).unwrap();
+}
+
 #[test]
 fn test_command_reports_per_record_keep_drop_and_summary() {
     let rules_path = temp_path("test-cmd-rules");
@@ -363,6 +400,23 @@ fn validate_settings_accepts_defaults_via_env_only() {
     assert!(
         stdout.contains("env-only-bucket"),
         "expected the effective dest bucket in the summary, got stdout: {stdout}"
+    );
+}
+
+#[test]
+fn validate_settings_shows_the_rules_owner_unused_for_non_s3_rules() {
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate-settings")
+        .env("CT_DEST_BUCKET", "b")
+        .env("CT_RULES_URI", "ssm:///ct/rules")
+        .env("CT_RULES_EXPECTED_BUCKET_OWNER", "777788889999")
+        .assert();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+
+    assert!(
+        stdout.contains("rules.expected_bucket_owner:       not used (rules.uri is not s3://)"),
+        "stdout: {stdout}"
     );
 }
 

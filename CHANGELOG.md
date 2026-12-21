@@ -31,13 +31,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Release binaries are built without a restored CI cache.**
 - CI and the Makefile build with `--locked`; a stale `Cargo.lock` used to pass CI and fail at release time.
 - The example settings use placeholder bucket names that nobody can register.
+- **`s3://` rules are capped at 4 MiB.** A larger object, declared or streamed, fails the load instead of being read into memory whole.
+- **`cli filter` skips symlinked directories** under a local source; a link back to a parent made it walk the tree until the OS refused.
+- **`rules.expected_bucket_owner` is reported only where it applies.** The startup log and `cli validate-settings` showed it as an active control for `ssm://` and `file://` rules, which never send it.
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
 
 ### Changed
 
 - **Stream mode is about 4.6x faster** (117 MB, 100,000 records: 2.26 s to 0.49 s). The JSON parser read the decompressed body one byte at a time.
 - **SDK timeouts.** S3 data clients: 5 s connect, 30 s read (300 s for uploads, whose read timeout also covers sending the body). Config clients (S3/SSM rules): 3 s per attempt, 8 s across retries. A stalled connection now fails the attempt instead of consuming the Lambda deadline. The 8 s cap covers the whole S3 rules download, body included.
-- **A failed rules refresh backs off.** `ConfigStore` retries an expired-but-failing source after `min(ttl, 10 s)`, or `min(ttl, 1 s)` while no ruleset has ever loaded, instead of on every call, and logs each failure.
+- **A failed rules refresh backs off.** While a ruleset is cached, `ConfigStore` retries an expired-but-failing source after `min(ttl, 10 s)` instead of on every call, and logs each failure. With nothing cached, every invocation retries.
 - **Buffer mode runs on the blocking pool** (`spawn_blocking`), so decompression and evaluation no longer stall the async workers when `object_concurrency > 1`. Objects can now be filtered at the same time, so their buffers overlap in memory more often; the worst case in the docs is unchanged.
 - **`cli validate` warns about rules with only negated/`absent` conditions**; such a rule can drop nearly every record.
 - **BREAKING: an unknown `observability.log_level` / `CT_LOG_LEVEL` is an error.** Accepted: `trace`, `debug`, `info`, `warn`, `error`, in any case.

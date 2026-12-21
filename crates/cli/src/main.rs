@@ -514,8 +514,8 @@ fn join_key(prefix: &str, rel: &str) -> String {
 }
 
 /// Recursively collects in-scope objects under `dir`, recording each one's path
-/// relative to `root` (with `/` separators) as its `rel` — the local analogue of
-/// an S3 key, and what `keys` is matched against.
+/// relative to `root` (with `/` separators) as its `rel`, the local analogue of
+/// an S3 key. Symlinked files are read; symlinked directories are skipped.
 fn collect_local(
     root: &Path,
     dir: &Path,
@@ -523,9 +523,13 @@ fn collect_local(
     out: &mut Vec<SrcObject>,
 ) -> anyhow::Result<()> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("failed to read dir {dir:?}"))? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             collect_local(root, &path, keys, out)?;
+        } else if kind.is_symlink() && path.is_dir() {
+            eprintln!("skipping symlinked directory {path:?}");
         } else {
             let rel = path
                 .strip_prefix(root)
@@ -1263,10 +1267,15 @@ fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         "  destination.expected_bucket_owner: {}",
         owner(&settings.destination.expected_bucket_owner)
     );
-    println!(
-        "  rules.expected_bucket_owner:       {}",
-        owner(&settings.rules.expected_bucket_owner)
-    );
+    let rules_owner = match (
+        settings.rules_owner(),
+        &settings.rules.expected_bucket_owner,
+    ) {
+        (Some(o), _) => o.to_string(),
+        (None, Some(_)) => "not used (rules.uri is not s3://)".to_string(),
+        (None, None) => "not checked".to_string(),
+    };
+    println!("  rules.expected_bucket_owner:       {rules_owner}");
 
     Ok(())
 }
