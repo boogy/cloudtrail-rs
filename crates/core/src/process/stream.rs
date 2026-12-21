@@ -479,9 +479,11 @@ pub async fn stream_run(
                     if encoder.get_ref().len() >= OUTPUT_FLUSH_THRESHOLD {
                         let chunk = std::mem::take(encoder.get_mut());
                         bytes_out += chunk.len() as u64;
-                        // The loop keeps draining `raw_rx` even with no
-                        // consumer, so the blocking producer never jams.
-                        let _ = out_tx.send(Ok(Bytes::from(chunk))).await;
+                        // A closed body means `put_stream` already returned:
+                        // stop, so the producer and the download stop too.
+                        if out_tx.send(Ok(Bytes::from(chunk))).await.is_err() {
+                            return Ok(None);
+                        }
                     }
                 }
                 Some(StreamMsg::Finished(kind)) => break kind,
@@ -518,9 +520,11 @@ pub async fn stream_run(
                     Ok(tail) => {
                         if !tail.is_empty() {
                             bytes_out += tail.len() as u64;
-                            let _ = out_tx.send(Ok(Bytes::from(tail))).await;
+                            if out_tx.send(Ok(Bytes::from(tail))).await.is_err() {
+                                return Ok(None);
+                            }
                         }
-                        Ok((Outcome::Written(None), bytes_out, tally))
+                        Ok(Some((Outcome::Written(None), bytes_out, tally)))
                     }
                     Err(e) => {
                         let _ = out_tx
@@ -539,7 +543,7 @@ pub async fn stream_run(
                 let _ = out_tx
                     .send(Err(io::Error::other("aborting: all records dropped")))
                     .await;
-                Ok((Outcome::NothingKept, 0, tally))
+                Ok(Some((Outcome::NothingKept, 0, tally)))
             }
             FinishKind::Unrecognized => {
                 let _ = out_tx
@@ -549,7 +553,7 @@ pub async fn stream_run(
                 // only after some records were already emitted and counted
                 // (`{"Records":[…],"Records":[…]}`), and buffer mode reports
                 // 0/0/0 for the same bytes.
-                Ok((Outcome::Unrecognized, 0, RecordTally::default()))
+                Ok(Some((Outcome::Unrecognized, 0, RecordTally::default())))
             }
             FinishKind::Error(failure) => {
                 let _ = out_tx
@@ -575,7 +579,12 @@ pub async fn stream_run(
         CoreError::Internal(format!("stream_run: record extraction task panicked: {e}"))
     })?;
 
-    let (outcome, bytes_out, tally) = processing_result?;
+    let Some((outcome, bytes_out, tally)) = processing_result? else {
+        upload_result?;
+        return Err(CoreError::Internal(
+            "stream_run: upload returned before reading the whole body".to_string(),
+        ));
+    };
 
     match &outcome {
         Outcome::Written(None) => {
@@ -910,6 +919,82 @@ rules:
             "a drop attributed to a rule for an object that was never written \
              is a drop that did not happen, got {:?}",
             snapshot.rule_drops
+        );
+    }
+
+    struct RefusingStore;
+
+    #[async_trait::async_trait]
+    impl ObjectStore for RefusingStore {
+        async fn get(&self, _b: &str, _k: &str) -> Result<Bytes, StoreError> {
+            unimplemented!("stream_run never gets through this store")
+        }
+
+        async fn get_stream(
+            &self,
+            _b: &str,
+            _k: &str,
+        ) -> Result<Box<dyn AsyncRead + Send + Unpin>, StoreError> {
+            unimplemented!("stream_run never gets through this store")
+        }
+
+        async fn put(
+            &self,
+            _b: &str,
+            _k: &str,
+            _body: Bytes,
+            _meta: PutMeta,
+        ) -> Result<(), StoreError> {
+            unimplemented!("stream mode never calls put")
+        }
+
+        async fn put_stream(
+            &self,
+            _b: &str,
+            _k: &str,
+            _body: Box<dyn AsyncRead + Send + Unpin>,
+            _meta: PutMeta,
+        ) -> Result<(), StoreError> {
+            Err(StoreError::Backend("upload refused".to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_fails_early_stops_reading_the_source() {
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut body = String::from(r#"{"Records":["#);
+        for i in 0..200_000 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            if i > 0 {
+                body.push(',');
+            }
+            body.push_str(&format!(
+                r#"{{"eventName":"{seed:016x}{:016x}"}}"#,
+                seed.rotate_left(29)
+            ));
+        }
+        body.push_str("]}");
+        let input = gzip_bytes(body.as_bytes());
+        let metrics = Metrics::default();
+
+        let err = stream_run(
+            reader_over(input.clone()),
+            &drop_decrypt_engine(),
+            &Processing::default(),
+            &metrics,
+            &RefusingStore,
+            "bucket",
+            "dest",
+        )
+        .await
+        .expect_err("a refused upload must surface as an error");
+
+        assert!(matches!(err, CoreError::Store(_)), "got {err:?}");
+        let bytes_in = metrics.snapshot_and_reset().bytes_in;
+        assert!(
+            bytes_in < input.len() as u64 / 2,
+            "read {bytes_in} of {} source bytes after the upload failed",
+            input.len()
         );
     }
 

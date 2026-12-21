@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Stream mode stops reading the source when the upload fails.** It used to download and decompress the rest of the object first, which on a large object could run the Lambda into its timeout (failing a whole SQS batch instead of one item).
 - **Buffer mode no longer builds a JSON tree for a non-envelope object.** Up to `max_object_bytes` (128 MiB) of valid JSON without a `Records` array was parsed into a `serde_json::Value` just to be discarded, multiplying its memory. It is now checked the way stream mode checks it, so deep nesting, a lone surrogate or invalid UTF-8 outside `Records` is `Unrecognized` in both modes.
 - **BREAKING: `rules.uri` has no default and is required** (settings file or `CT_RULES_URI`). The old default, `s3://sec-config/cloudtrail/rules.yaml`, named a bucket anyone could register; a deployment that forgot the setting would load exclusion rules from it.
 - **`ExpectedBucketOwner` on every S3 call**, opt-in per side: `source.expected_bucket_owner`, `destination.expected_bucket_owner`, `rules.expected_bucket_owner` (`CT_SOURCE_EXPECTED_BUCKET_OWNER`, `CT_DEST_EXPECTED_BUCKET_OWNER`, `CT_RULES_EXPECTED_BUCKET_OWNER`). S3 rejects a request to a bucket another account owns. Values must be 12-digit account ids.
