@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **A deleted and recreated SSM rules parameter is picked up by warm Lambdas.** Its version restarts at 1, so a container holding version 1 of the old parameter kept the old rules. The modification date is now part of the change check.
+- **BREAKING: settings validation rejects an `observability.namespace` CloudWatch refuses** (blank, over 255 characters, leading `:`, not printable ASCII) when `metrics` is `emf`. Every metric was dropped silently. Run `cloudtrail-rs validate-settings` before upgrading.
+- **`RuleDrops` is published for rules whose name is not printable ASCII.** CloudWatch refused the dimension value (an em dash was enough). Such characters are now escaped in the `Rule` dimension.
+- **`cli validate --max-unindexed` rejects values above 100**, which made the gate impossible to fail.
 - **BREAKING: an empty rule `regex` is rejected at load.** It matched every value, so a template variable that expanded to nothing could make a rule drop every record. Run `cloudtrail-rs validate` before upgrading: one such rule fails the whole ruleset. Write `.*` for a deliberate presence test.
 - **`validate` warns about a rule whose only positive conditions are match-anything regexes** (`.*`, `^`, `Foo|`), as it already did for negated/absent-only rules.
 - **Docs:** dry run consumes its events, so it must not be the only live consumer; a negated condition is true when its field is missing; who can write the rules or function configuration must be restricted.

@@ -734,6 +734,19 @@ impl Document {
             )));
         }
 
+        let namespace = &self.observability.namespace;
+        if self.observability.metrics == MetricsMode::Emf
+            && (namespace.trim().is_empty()
+                || namespace.len() > 255
+                || namespace.starts_with(':')
+                || !namespace.bytes().all(|b| matches!(b, b' '..=b'~')))
+        {
+            return Err(ConfigError::Parse(format!(
+                "observability.namespace {namespace:?} must be 1-255 printable ASCII characters, \
+                 not blank and not starting with ':': CloudWatch drops every metric otherwise"
+            )));
+        }
+
         for (field, owner) in [
             (
                 "source.expected_bucket_owner",
@@ -1410,6 +1423,30 @@ mod tests {
         let yaml =
             b"version: 1\nrules:\n  uri: file:///r.yaml\nsource:\n  allowed_buckets: [t]\ndestination:\n  bucket: b\nprocessing:\n  multipart_part_bytes: 5368709120\n";
         Settings::from_parts(Some(yaml), &no_env).unwrap();
+    }
+
+    fn with_metrics(metrics: &str, namespace: &str) -> Result<Settings, crate::error::ConfigError> {
+        let env = HashMap::from([
+            ("CT_METRICS", metrics.to_string()),
+            ("CT_METRICS_NAMESPACE", namespace.to_string()),
+        ]);
+        Settings::from_parts(Some(EXAMPLE_SETTINGS), &|k| env.get(k).cloned())
+    }
+
+    #[test]
+    fn rejects_a_namespace_cloudwatch_refuses() {
+        for namespace in [" ", ":ct", "café", "a\tb", &"n".repeat(256)] {
+            let err = with_metrics("emf", namespace).expect_err("CloudWatch refuses it");
+            assert!(err.to_string().contains("observability.namespace"), "{err}");
+        }
+    }
+
+    #[test]
+    fn accepts_a_valid_namespace_and_ignores_it_without_emf() {
+        for namespace in ["Security/Cloud Trail:x", &"n".repeat(255)] {
+            with_metrics("emf", namespace).expect("CloudWatch accepts it");
+        }
+        with_metrics("none", ":ct").expect("unused without emf");
     }
 
     #[test]

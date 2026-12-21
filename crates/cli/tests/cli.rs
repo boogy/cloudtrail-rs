@@ -1483,6 +1483,17 @@ fn validate_max_unindexed_gates_an_unindexable_ruleset() {
 }
 
 #[test]
+fn validate_rejects_a_max_unindexed_above_100() {
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .args(["validate", "unused.yaml", "--max-unindexed", "101"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(stderr.contains("101 is not in 0..=100"), "{stderr}");
+}
+
+#[test]
 fn validate_warns_about_a_rule_with_only_negated_conditions() {
     let path = temp_path("validate-unanchored.yaml");
     std::fs::write(

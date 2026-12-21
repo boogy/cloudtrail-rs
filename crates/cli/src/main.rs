@@ -57,7 +57,7 @@ enum Command {
         /// Fail (exit 1) if more than this percentage of rules could not be
         /// indexed. Omit for no gate. Intended for CI: an un-indexed ruleset
         /// still works, but checks every rule against every record.
-        #[arg(long, value_name = "PERCENT")]
+        #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=100))]
         max_unindexed: Option<u8>,
     },
     /// Evaluate every record in a decompressed CloudTrail sample against a

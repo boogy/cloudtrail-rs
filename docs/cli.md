@@ -34,7 +34,7 @@ cloudtrail-rs validate examples/rules.example.yaml
 echo $?   # 0
 ```
 
-`--max-unindexed <PERCENT>` is an opt-in CI gate: if more than `PERCENT` percent of rules land in the `always` bucket, `validate` exits 1 instead of 0. Omit it and behaviour is unchanged — the warnings still print, the exit code is still 0. Useful in CI to catch a ruleset that has silently lost its index (e.g. a regex edit that broke the anchored-literal shape the index extracts).
+`--max-unindexed <PERCENT>` (0–100) is an opt-in CI gate: if more than `PERCENT` percent of rules land in the `always` bucket, `validate` exits 1 instead of 0. Omit it and behaviour is unchanged — the warnings still print, the exit code is still 0. Useful in CI to catch a ruleset that has silently lost its index (e.g. a regex edit that broke the anchored-literal shape the index extracts).
 
 ```sh
 cloudtrail-rs validate examples/rules.example.yaml --max-unindexed 5

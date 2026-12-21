@@ -253,13 +253,31 @@ impl EmfMetricsSink {
                         ]
                     }]
                 },
-                "Rule": rule,
+                "Rule": dimension_value(rule),
                 "RuleDrops": count
             }));
         }
 
         lines
     }
+}
+
+const MAX_DIMENSION_VALUE_LEN: usize = 1024;
+
+/// `name` as a value CloudWatch accepts: printable ASCII, not blank, at most
+/// 1024 characters. Anything else is escaped as `\u{..}`.
+fn dimension_value(name: &str) -> String {
+    let blank = name.trim().is_empty();
+    let mut value = String::with_capacity(name.len());
+    for c in name.chars() {
+        if matches!(c, ' '..='~') && !blank {
+            value.push(c);
+        } else {
+            value.extend(c.escape_unicode());
+        }
+    }
+    value.truncate(MAX_DIMENSION_VALUE_LEN);
+    value
 }
 
 impl MetricsSink for EmfMetricsSink {
@@ -487,6 +505,25 @@ mod tests {
                 "RuleDrops": 3
             })
         );
+    }
+
+    #[test]
+    fn rule_dimension_is_always_a_value_cloudwatch_accepts() {
+        let sink = EmfMetricsSink::new("cloudtrail-rs".to_string());
+        let long = "—".repeat(1024);
+        for (name, expected) in [
+            ("a b:c~", "a b:c~"),
+            ("KMS — noisy", "KMS \\u{2014} noisy"),
+            ("tab\there", "tab\\u{9}here"),
+            (" ", "\\u{20}"),
+            (long.as_str(), &"\\u{2014}".repeat(128)),
+        ] {
+            let lines = sink.build_lines(&MetricSnapshot {
+                rule_drops: vec![(name.to_string(), 1)],
+                ..Default::default()
+            });
+            assert_eq!(lines[1]["Rule"], expected, "{name:?}");
+        }
     }
 
     #[test]

@@ -276,7 +276,7 @@ rules:
   # compiler reorders only one case (it demotes regexes starting with `.*` or
   # `^.*`), so the order below is the order that runs. Put the narrow `equals`
   # ahead of the expensive regex, not the other way round.
-  - name: Well-ordered rule — equals gate, then the costly pattern
+  - name: Well-ordered rule - equals gate, then the costly pattern
     matches:
       - field: eventSource # cheap, highly selective, indexed
         equals: elasticloadbalancing.amazonaws.com
