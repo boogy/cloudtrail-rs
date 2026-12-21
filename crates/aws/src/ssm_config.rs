@@ -1,7 +1,7 @@
 //! SSM Parameter Store-backed `ConfigSource`. Unlike S3, SSM has no cheap
 //! metadata-only check: both `version` and `fetch` issue a full
 //! `GetParameter` call, but `version` alone is enough to skip the parse/
-//! recompile when `Version` is unchanged (the caching design).
+//! recompile when the tag is unchanged (the caching design).
 
 use async_trait::async_trait;
 use aws_config::SdkConfig;
@@ -52,16 +52,22 @@ impl SsmConfigSource {
     }
 }
 
+/// A recreated parameter restarts at version 1, so the version alone can repeat.
+fn version_tag(param: &aws_sdk_ssm::types::Parameter) -> VersionTag {
+    let modified = param.last_modified_date().map(|d| d.as_nanos());
+    VersionTag::Etag(format!("{}:{modified:?}", param.version()))
+}
+
 #[async_trait]
 impl ConfigSource for SsmConfigSource {
     async fn version(&self) -> Result<VersionTag, ConfigError> {
         let param = self.get_parameter().await?;
-        Ok(VersionTag::Version(param.version()))
+        Ok(version_tag(&param))
     }
 
     async fn fetch(&self) -> Result<(Vec<u8>, VersionTag), ConfigError> {
         let param = self.get_parameter().await?;
-        let version = VersionTag::Version(param.version());
+        let version = version_tag(&param);
         let value = param
             .value()
             .ok_or_else(|| ConfigError::Source("GetParameter response missing value".to_string()))?
@@ -77,40 +83,45 @@ mod tests {
     use aws_sdk_ssm::operation::get_parameter::GetParameterOutput;
     use aws_sdk_ssm::types::Parameter;
     use aws_smithy_mocks::{RuleMode, mock, mock_client};
+    use aws_smithy_types::DateTime;
 
-    #[tokio::test]
-    async fn version_returns_parameter_version() {
+    async fn tags_of(version: i64, modified_secs: i64) -> (VersionTag, VersionTag) {
         let rule = mock!(Client::get_parameter)
             .match_requests(|r| r.name() == Some("/ct/rules") && r.with_decryption() == Some(true))
-            .then_output(|| {
+            .then_output(move || {
                 GetParameterOutput::builder()
-                    .parameter(Parameter::builder().value("{}").version(7).build())
+                    .parameter(
+                        Parameter::builder()
+                            .value("{\"k\":1}")
+                            .version(version)
+                            .last_modified_date(DateTime::from_secs(modified_secs))
+                            .build(),
+                    )
                     .build()
             });
-        let client = mock_client!(aws_sdk_ssm, RuleMode::Sequential, &[&rule]);
+        let client = mock_client!(aws_sdk_ssm, RuleMode::MatchAny, &[&rule]);
         let source = SsmConfigSource::from_client(client, "/ct/rules");
 
-        let version = source.version().await.unwrap();
-
-        assert!(matches!(version, VersionTag::Version(7)));
+        let (bytes, fetched) = source.fetch().await.unwrap();
+        assert_eq!(bytes, b"{\"k\":1}".to_vec());
+        (source.version().await.unwrap(), fetched)
     }
 
     #[tokio::test]
-    async fn fetch_returns_value_and_version() {
-        let rule = mock!(Client::get_parameter)
-            .match_requests(|r| r.with_decryption() == Some(true))
-            .then_output(|| {
-                GetParameterOutput::builder()
-                    .parameter(Parameter::builder().value("{\"k\":1}").version(3).build())
-                    .build()
-            });
-        let client = mock_client!(aws_sdk_ssm, RuleMode::Sequential, &[&rule]);
-        let source = SsmConfigSource::from_client(client, "/ct/rules");
+    async fn version_and_fetch_agree_on_an_unchanged_parameter() {
+        let (version, fetched) = tags_of(3, 100).await;
 
-        let (bytes, version) = source.fetch().await.unwrap();
+        assert_eq!(version, fetched);
+    }
 
-        assert_eq!(bytes, b"{\"k\":1}".to_vec());
-        assert!(matches!(version, VersionTag::Version(3)));
+    #[tokio::test]
+    async fn a_new_version_changes_the_tag() {
+        assert_ne!(tags_of(1, 100).await, tags_of(2, 100).await);
+    }
+
+    #[tokio::test]
+    async fn a_recreated_parameter_with_the_same_version_changes_the_tag() {
+        assert_ne!(tags_of(1, 100).await, tags_of(1, 200).await);
     }
 
     #[tokio::test]

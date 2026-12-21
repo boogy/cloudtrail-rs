@@ -43,12 +43,12 @@ Both hold per invocation, in **both** buffer and stream mode, and both are asser
 
 ### Record-level
 
-| Metric           | Unit  | Meaning                                                                                            |
-| ---------------- | ----- | -------------------------------------------------------------------------------------------------- |
-| `RecordsIn`      | Count | Records read out of recognised CloudTrail envelopes.                                               |
-| `RecordsKept`    | Count | Records written to the destination (or, in `dry_run`, that would have been).                       |
-| `RecordsDropped` | Count | Records excluded by a rule.                                                                        |
-| `RuleDrops`      | Count | Per-rule drop count. **Dimension: `Rule`** (the rule's `name`). Only emitted for rules that fired. |
+| Metric           | Unit  | Meaning                                                                                                                                                                                                              |
+| ---------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RecordsIn`      | Count | Records read out of recognised CloudTrail envelopes.                                                                                                                                                                 |
+| `RecordsKept`    | Count | Records written to the destination (or, in `dry_run`, that would have been).                                                                                                                                         |
+| `RecordsDropped` | Count | Records excluded by a rule.                                                                                                                                                                                          |
+| `RuleDrops`      | Count | Per-rule drop count. **Dimension: `Rule`** (the rule's `name`; characters outside printable ASCII appear as `\u{2014}`, cut at 1024 characters, because CloudWatch refuses them). Only emitted for rules that fired. |
 
 All five are published **per object, as one unit, only once that object has succeeded** — never as the records stream past. An object that fails partway is re-driven and re-evaluated whole, so counting its records as they were seen attributed drops to a rule and parse errors to records that were never dropped, never kept, and never written, and re-counted them on every retry. Buffer mode gets this for free (it decides the object's fate before it touches a counter); stream mode defers explicitly. The consequence is a second identity worth alarming on:
 
