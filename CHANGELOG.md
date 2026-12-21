@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **A rule regex using `\<` or `\>` (word boundaries) is no longer indexed as a literal.** `^\<Foo$` was indexed under `<Foo`, so a record with `Foo` skipped the rule and was kept instead of dropped.
 - **`cli filter` refuses a source key that would collide on a local destination** (`a//b`, `a/./b`). It mapped onto the same file as `a/b` and silently overwrote it.
 - **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through.
 - **`cli filter` skips non-regular files in a local source tree.** A FIFO hung the run.

@@ -295,9 +295,8 @@ fn find_unescaped_parens(s: &str) -> Vec<(usize, char)> {
 }
 
 /// Unescape a regex fragment claimed to contain no metacharacter. Returns
-/// `None` the moment that claim looks false: any unescaped metacharacter, or a
-/// backslash-escape of an alphanumeric (`\d`, `\w`, ...), which denotes a
-/// character class or anchor rather than an escaped literal.
+/// `None` the moment that claim looks false: any unescaped metacharacter, or an
+/// escape regex-syntax does not read as a literal (`\d`, `\<`, ...).
 fn unescape_literal(s: &str) -> Option<String> {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
@@ -305,7 +304,7 @@ fn unescape_literal(s: &str) -> Option<String> {
         match c {
             '\\' => {
                 let escaped = chars.next()?;
-                if escaped.is_ascii_alphanumeric() {
+                if !regex_syntax::is_escapeable_character(escaped) {
                     return None;
                 }
                 out.push(escaped);
@@ -322,6 +321,21 @@ fn unescape_literal(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_boundary_escapes_are_not_literals() {
+        for pattern in [r"^\<Foo$", r"^Foo\>$", r"^(\<Foo|Bar)$"] {
+            assert_eq!(extract_literals(pattern), None, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn escaped_punctuation_is_a_literal() {
+        assert_eq!(
+            extract_literals(r"^a\-b\#c\ d\/e$"),
+            Some(vec!["a-b#c d/e".to_string()])
+        );
+    }
 
     #[test]
     fn plain_anchored_literal_extracts_itself() {
