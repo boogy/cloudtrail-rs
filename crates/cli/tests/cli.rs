@@ -1500,7 +1500,7 @@ fn validate_warns_about_a_rule_with_only_negated_conditions() {
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("\"NotKms\" has only negated/absent conditions"),
+        stderr.contains("\"NotKms\" has only negated, absent or match-anything conditions"),
         "stderr: {stderr}"
     );
 

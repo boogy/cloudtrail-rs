@@ -159,11 +159,11 @@ Add a lifecycle rule with `AbortIncompleteMultipartUpload` (for example, 1 day) 
 
 **SSE-KMS buckets and `SecureString` parameters** — with a customer managed key, the role also needs, on that key:
 
-| Key protects                      | Actions                               |
-| --------------------------------- | ------------------------------------- |
-| Source or rules bucket            | `kms:Decrypt`                         |
-| Destination bucket                | `kms:GenerateDataKey`, `kms:Decrypt` (multipart uploads need both) |
-| Rules parameter (`SecureString`)  | `kms:Decrypt`                         |
+| Key protects                     | Actions                                                            |
+| -------------------------------- | ------------------------------------------------------------------ |
+| Source or rules bucket           | `kms:Decrypt`                                                      |
+| Destination bucket               | `kms:GenerateDataKey`, `kms:Decrypt` (multipart uploads need both) |
+| Rules parameter (`SecureString`) | `kms:Decrypt`                                                      |
 
 `file://` needs no IAM grant — it is a local path, used by the CLI and tests, never by a deployed Lambda.
 
@@ -180,6 +180,15 @@ Add a lifecycle rule with `AbortIncompleteMultipartUpload` (for example, 1 day) 
 Standard Lambda basic-execution logging (`logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`) is also required for EMF metrics to reach CloudWatch, as with any Lambda function.
 
 The CLI's `filter`/`validate` S3 and SSM paths need the same actions above (an `s3://` batch `source` always needs `s3:ListBucket`), scoped to whatever bucket/prefix or parameter you point it at, under whatever credentials are active in your environment.
+
+## Protect the rules and the function configuration
+
+Whoever can change the rules can suppress audit records, within one config TTL. Treat these as security controls, restrict them to your deployment role, and alert on their use:
+
+- **Rules source:** `ssm:PutParameter` / `ssm:DeleteParameter` on the rules parameter, or `s3:PutObject` / `s3:DeleteObject` on the rules object. Enable versioning on that bucket.
+- **Function:** `lambda:UpdateFunctionConfiguration` and `lambda:UpdateFunctionCode`. The environment can repoint `CT_RULES_URI` or `CT_DEST_BUCKET`, or set `CT_DRY_RUN=true`, which stops all delivery.
+
+The function's own role needs only the read actions above for its rules. Alert from the unfiltered trail, not from this tool's output, so that no rule can hide the change.
 
 ## Which build is running
 
@@ -219,7 +228,7 @@ Stream mode has no equivalent cap, and that is deliberate: it decompresses, filt
 
 So the operational limit on object size is not this setting, it is the **function timeout**: an object too large to finish within it times out, and times out again on every retry. Memory is not the binding constraint in stream mode; wall-clock is.
 
-That residual risk concentrates in the three **asynchronously invoked** topologies: `lambda-s3`, `lambda-sns` and `lambda-eventbridge`. Lambda retries a failed asynchronous invocation twice and then **discards the event** unless the function has an on-failure destination or a dead-letter queue. A DLQ on the SNS subscription or the EventBridge rule covers failures to *deliver* to Lambda, not failures of the function. Only SQS keeps the message until its redrive policy moves it to a DLQ.
+That residual risk concentrates in the three **asynchronously invoked** topologies: `lambda-s3`, `lambda-sns` and `lambda-eventbridge`. Lambda retries a failed asynchronous invocation twice and then **discards the event** unless the function has an on-failure destination or a dead-letter queue. A DLQ on the SNS subscription or the EventBridge rule covers failures to _deliver_ to Lambda, not failures of the function. Only SQS keeps the message until its redrive policy moves it to a DLQ.
 
 If you run `lambda-s3`, `lambda-sns` or `lambda-eventbridge`:
 
@@ -237,7 +246,7 @@ flowchart LR
     C -->|yes| E["Flip CT_DRY_RUN=false<br/>(start excluding)"]
 ```
 
-1. Deploy with `CT_DRY_RUN=true`. Every record is still evaluated and counted, but nothing is written — the pipeline touches the destination bucket not at all, so you can preview a ruleset against live traffic with zero side effects.
+1. Deploy with `CT_DRY_RUN=true`. Every record is still evaluated and counted, but nothing is written to the destination bucket. **Dry run still consumes its events**: SQS messages are deleted and async invocations succeed, so those objects are never delivered later. Attach the dry-run function as an _additional_ subscriber (SNS or EventBridge fan-out, or its own queue) next to whatever delivers logs today. If it was the only consumer, backfill the window with `cloudtrail-rs filter` afterwards.
 2. Watch the `RecordsDropped` EMF metric (namespace `CT_METRICS_NAMESPACE`, default `cloudtrail-rs`) against `RecordsIn` for a representative window. Cross-check against per-rule `RuleDrops` (dimension `Rule`) to confirm the rules that are supposed to be firing are the ones actually firing.
 3. Once the drop rate and the rules responsible for it look correct, flip `CT_DRY_RUN=false` (or remove the override) to start actually excluding records.
 

@@ -426,7 +426,7 @@ async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()
     for (rule_idx, rule) in rule_set.rules.iter().enumerate() {
         if rule_set.is_unanchored(rule_idx) {
             eprintln!(
-                "warning: rule {:?} has only negated/absent conditions: it may drop most records",
+                "warning: rule {:?} has only negated, absent or match-anything conditions: it may drop most records",
                 rule.name
             );
         }

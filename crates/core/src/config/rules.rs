@@ -150,7 +150,7 @@ impl RuleSet {
     /// optional `negate`). Both normalize into the same `Match`.
     ///
     /// Fatal at load (returns `Err`) on: invalid/non-semver `version`, a major
-    /// version other than 1 or 2, an uncompilable or oversized `regex`, a
+    /// version other than 1 or 2, an empty, uncompilable or oversized `regex`, a
     /// malformed v2 field path (v1's has no syntax to reject — see
     /// `validate`), a duplicate or empty rule `name`, or an empty `matches`
     /// list (which would vacuously match, and drop, every record).
@@ -246,6 +246,12 @@ impl RuleSet {
                     })?;
                 }
                 if let MatchOp::Regex(pattern) = &m.op {
+                    if pattern.is_empty() {
+                        return Err(ConfigError::Parse(format!(
+                            "rule {:?}: empty regex for field {:?}: it would match every value",
+                            rule.name, m.field
+                        )));
+                    }
                     RegexBuilder::new(pattern)
                         .size_limit(REGEX_SIZE_LIMIT)
                         .build()
@@ -261,12 +267,18 @@ impl RuleSet {
         Ok(())
     }
 
-    /// Whether the rule has no positive value condition, so it can match (and drop) most records.
+    /// Whether no condition narrows the rule to specific values, so it can match (and drop) most
+    /// records.
     pub fn is_unanchored(&self, rule_idx: usize) -> bool {
         self.rules.get(rule_idx).is_some_and(|r| {
-            !r.matches
-                .iter()
-                .any(|m| !m.negate && !matches!(m.op, MatchOp::Absent(_)))
+            !r.matches.iter().any(|m| {
+                !m.negate
+                    && match &m.op {
+                        MatchOp::Absent(_) => false,
+                        MatchOp::Regex(pattern) => !matches_anything(pattern),
+                        MatchOp::Equals(_) | MatchOp::AnyOf(_) => true,
+                    }
+            })
         })
     }
 
@@ -307,6 +319,14 @@ impl RuleSet {
             Some(parts.join(", "))
         }
     }
+}
+
+fn matches_anything(pattern: &str) -> bool {
+    const UNLIKELY_VALUE: &str = "\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}";
+    RegexBuilder::new(pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .is_ok_and(|re| re.is_match(UNLIKELY_VALUE))
 }
 
 #[cfg(test)]
@@ -644,6 +664,36 @@ rules:
             rs.index_key_description(0).as_deref(),
             Some("eventSource any_of [\"kms.amazonaws.com\", \"ec2.amazonaws.com\"]")
         );
+    }
+
+    #[test]
+    fn an_empty_regex_is_rejected_in_both_schemas() {
+        for (version, field_key) in [("1.0.0", "field_name"), ("2.0.0", "field")] {
+            let yaml = format!(
+                "version: {version}\nrules:\n  - name: R\n    matches:\n      - {field_key}: eventName\n        regex: ''\n"
+            );
+            let err = RuleSet::parse(yaml.as_bytes()).unwrap_err().to_string();
+            assert!(err.contains("empty regex"), "{version}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_match_anything_regex_does_not_anchor_a_rule() {
+        for (pattern, unanchored) in [
+            (".*", true),
+            (".+", true),
+            ("^", true),
+            ("Foo|", true),
+            ("^$", false),
+            ("^Describe.*$", false),
+            ("^[A-Za-z0-9]+$", false),
+        ] {
+            let yaml = format!(
+                "version: 2.0.0\nrules:\n  - name: R\n    matches:\n      - field: eventName\n        regex: '{pattern}'\n"
+            );
+            let rs = RuleSet::parse(yaml.as_bytes()).unwrap();
+            assert_eq!(rs.is_unanchored(0), unanchored, "{pattern}");
+        }
     }
 
     #[test]
