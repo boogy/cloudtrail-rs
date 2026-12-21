@@ -85,7 +85,11 @@ async fn a_real_s3_notification_drives_the_s3_lambda() {
 
     let event: serde_json::Value = serde_json::from_str(&created).expect("notification is JSON");
     let api = FakeRuntimeApi::start(&[event]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(
+        "ct-notify-s3-src",
+        DEST_BUCKET,
+        &format!("ssm://{RULES_PARAM}"),
+    );
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-s3"), &api.addr(), &env);
 
     lambda.expect_one_response(&api, TIMEOUT);
@@ -119,7 +123,11 @@ async fn a_real_test_event_succeeds_without_writing_anything() {
 
     let event: serde_json::Value = serde_json::from_str(&test_event).expect("TestEvent is JSON");
     let api = FakeRuntimeApi::start(&[event]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(
+        "ct-notify-s3-testevent-src",
+        DEST_BUCKET,
+        &format!("ssm://{RULES_PARAM}"),
+    );
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-s3"), &api.addr(), &env);
 
     lambda.expect_one_response(&api, TIMEOUT);

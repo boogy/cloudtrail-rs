@@ -2,7 +2,7 @@ version: 1 # integer, must equal 1 (NOT semver — the rules file uses semver, t
 source:
   include_key_regex: "\\.json\\.gz$"
   exclude_key_regex: "(/CloudTrail-Digest/|/CloudTrail-Insight/|/$)"
-  allowed_buckets: [] # [] => any bucket; set to your trail bucket(s)
+  allowed_buckets: [YOUR-CLOUDTRAIL-BUCKET] # required (or CT_SOURCE_BUCKETS)
   expected_bucket_owner: null # set in production: 12-digit account id
 destination:
   bucket: YOUR-DESTINATION-BUCKET # required (or CT_DEST_BUCKET)

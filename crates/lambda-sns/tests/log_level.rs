@@ -10,6 +10,7 @@ fn stdout_at(level: &str) -> String {
         BIN,
         &[
             ("CT_DEST_BUCKET", "dest"),
+            ("CT_SOURCE_BUCKETS", "trail-bucket"),
             ("CT_RULES_URI", "file:///nonexistent.yaml"),
             ("CT_LOG_LEVEL", level),
             ("AWS_REGION", "us-east-1"),

@@ -65,7 +65,7 @@ async fn a_real_s3_notification_and_its_test_event_both_drive_the_sqs_lambda() {
     );
 
     let api = FakeRuntimeApi::start(&[sqs_event_from_bodies(&bodies)]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sqs"), &api.addr(), &env);
 
     let response = lambda.expect_one_response(&api, TIMEOUT);
@@ -115,7 +115,7 @@ async fn a_real_sns_wrapped_notification_drives_the_sqs_lambda() {
     }
 
     let api = FakeRuntimeApi::start(&[sqs_event_from_bodies(&bodies)]);
-    let mut env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let mut env = lambda_env(SNS_SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     env.push(("CT_SQS_BODY_FORMAT", "sns".to_string()));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sqs"), &api.addr(), &env);
 

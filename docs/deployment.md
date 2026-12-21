@@ -99,7 +99,7 @@ docker push --platform linux/arm64 "$ECR"   # prints the digest
 
 Images up to and including 0.6.3 cannot start: `/bootstrap` lacks the executable bit.
 
-Create the function with `--package-type Image`, the matching `--architectures`, and `--code ImageUri=` set to the ECR repository `@<digest>`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET` and `CT_RULES_URI`) on the function. In production also set `CT_SOURCE_BUCKETS` and the three `CT_*_EXPECTED_BUCKET_OWNER` variables: the allowlist refuses events naming any other bucket, and `ExpectedBucketOwner` makes S3 reject a request to a bucket another account owns (bucket-name squatting, a deleted-and-recreated bucket). Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
+Create the function with `--package-type Image`, the matching `--architectures`, and `--code ImageUri=` set to the ECR repository `@<digest>`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET`, `CT_RULES_URI` and `CT_SOURCE_BUCKETS`) on the function; the allowlist refuses events naming any other bucket. In production also set the three `CT_*_EXPECTED_BUCKET_OWNER` variables: `ExpectedBucketOwner` makes S3 reject a request to a bucket another account owns (bucket-name squatting, a deleted-and-recreated bucket). Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
 
 ## Required IAM actions
 

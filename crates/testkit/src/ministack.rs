@@ -74,7 +74,11 @@ pub fn ssm_client() -> aws_sdk_ssm::Client {
 ///
 /// Callers append their own `CT_*` pairs; later entries win, because
 /// `Command::env` overwrites.
-pub fn lambda_env(dest_bucket: &str, rules_uri: &str) -> Vec<(&'static str, String)> {
+pub fn lambda_env(
+    src_bucket: &str,
+    dest_bucket: &str,
+    rules_uri: &str,
+) -> Vec<(&'static str, String)> {
     vec![
         ("AWS_ENDPOINT_URL", ENDPOINT.to_string()),
         ("AWS_REGION", REGION.to_string()),
@@ -84,6 +88,7 @@ pub fn lambda_env(dest_bucket: &str, rules_uri: &str) -> Vec<(&'static str, Stri
         // against an unreachable 169.254.169.254 still costs the cold start
         // several seconds of connect timeout.
         ("AWS_EC2_METADATA_DISABLED", "true".to_string()),
+        ("CT_SOURCE_BUCKETS", src_bucket.to_string()),
         ("CT_DEST_BUCKET", dest_bucket.to_string()),
         ("CT_RULES_URI", rules_uri.to_string()),
         ("RUST_LOG", "info".to_string()),

@@ -71,7 +71,7 @@ async fn a_real_sns_published_notification_drives_the_sns_lambda() {
         .collect();
 
     let api = FakeRuntimeApi::start(&[sns_event_from_messages(&messages)]);
-    let env = lambda_env(DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
+    let env = lambda_env(SRC_BUCKET, DEST_BUCKET, &format!("ssm://{RULES_PARAM}"));
     let mut lambda = LambdaProcess::spawn(env!("CARGO_BIN_EXE_bootstrap-sns"), &api.addr(), &env);
 
     lambda.expect_one_response(&api, TIMEOUT);

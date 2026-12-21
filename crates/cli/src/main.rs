@@ -1262,14 +1262,9 @@ fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         "  rules.uri:                         {}",
         settings.rules.uri
     );
-    let buckets = &settings.source.allowed_buckets;
     println!(
         "  source.allowed_buckets:            {}",
-        if buckets.is_empty() {
-            "any bucket".to_string()
-        } else {
-            buckets.join(", ")
-        }
+        settings.source.allowed_buckets.join(", ")
     );
     let owner = |o: &Option<String>| o.clone().unwrap_or_else(|| "not checked".to_string());
     println!(
@@ -1328,7 +1323,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ct-owners-{}.yaml", std::process::id()));
         std::fs::write(
             &path,
-            "source:\n  expected_bucket_owner: \"111122223333\"\n\
+            "source:\n  allowed_buckets: [src]\n  expected_bucket_owner: \"111122223333\"\n\
              destination:\n  bucket: b\n  expected_bucket_owner: \"444455556666\"\n\
              rules:\n  uri: file:///r.yaml\n  expected_bucket_owner: \"777788889999\"\n",
         )
