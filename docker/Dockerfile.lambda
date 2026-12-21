@@ -10,4 +10,5 @@ FROM gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c
 ARG TARGETPLATFORM
 # Workflow artifacts drop the exec bit.
 COPY --chmod=0755 $TARGETPLATFORM/bootstrap /bootstrap
+USER 65532:65532
 ENTRYPOINT ["/bootstrap"]

@@ -309,15 +309,13 @@ impl ObjectStore for LocalObjectStore {
 
     async fn put(
         &self,
-        _bucket: &str,
+        bucket: &str,
         key: &str,
         body: Bytes,
-        _meta: PutMeta,
+        meta: PutMeta,
     ) -> Result<(), StoreError> {
-        Self::create_parent(key)?;
-        tokio::fs::write(key, &body)
+        self.put_stream(bucket, key, Box::new(std::io::Cursor::new(body)), meta)
             .await
-            .map_err(|e| Self::io_error(key, "write", e))
     }
 
     /// Writes through a temporary sibling and renames on success, so an aborted
@@ -343,9 +341,13 @@ impl ObjectStore for LocalObjectStore {
         drop(file);
 
         match copied {
-            Ok(_) => tokio::fs::rename(&partial, key)
-                .await
-                .map_err(|e| Self::io_error(key, "rename into", e)),
+            Ok(_) => match tokio::fs::rename(&partial, key).await {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&partial).await;
+                    Err(Self::io_error(key, "rename into", e))
+                }
+            },
             Err(e) => {
                 let _ = tokio::fs::remove_file(&partial).await;
                 Err(StoreError::Backend(format!(
@@ -528,7 +530,8 @@ fn join_key(prefix: &str, rel: &str) -> String {
 
 /// Recursively collects in-scope objects under `dir`, recording each one's path
 /// relative to `root` (with `/` separators) as its `rel`, the local analogue of
-/// an S3 key. Symlinked files are read; symlinked directories are skipped.
+/// an S3 key. Symlinked files are read; symlinked directories and non-regular
+/// files are skipped.
 fn collect_local(
     root: &Path,
     dir: &Path,
@@ -543,6 +546,8 @@ fn collect_local(
             collect_local(root, &path, keys, out)?;
         } else if kind.is_symlink() && path.is_dir() {
             eprintln!("skipping symlinked directory {path:?}");
+        } else if std::fs::metadata(&path).is_ok_and(|m| !m.is_file()) {
+            eprintln!("skipping non-regular file {path:?}");
         } else {
             let rel = path
                 .strip_prefix(root)
@@ -656,13 +661,23 @@ impl CopyReason {
 /// `logs//etc/cron.d/x.json.gz` strips down to `/etc/cron.d/x.json.gz`, and
 /// `Path::join` with an absolute path *discards* the base entirely. Requiring
 /// every component to be `Component::Normal` rejects both in one pass.
+///
+/// A key that `components()` would normalize (`a//b`, `a/./b`) is refused too:
+/// it would land on the same file as `a/b` and silently overwrite it.
 fn contain_rel(rel: &str) -> anyhow::Result<PathBuf> {
     let mut safe = PathBuf::new();
+    let mut parts = Vec::new();
     for component in Path::new(rel).components() {
         match component {
-            Component::Normal(part) => safe.push(part),
+            Component::Normal(part) => {
+                safe.push(part);
+                parts.push(part.to_string_lossy());
+            }
             _ => anyhow::bail!("unsafe relative key {rel:?}: escapes the destination root"),
         }
+    }
+    if parts.join("/") != rel {
+        anyhow::bail!("relative key {rel:?} is not in normal form: it would collide with another");
     }
     Ok(safe)
 }
@@ -1372,6 +1387,74 @@ mod tests {
             err.to_string().contains("escapes the destination root"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn batch_dest_key_rejects_keys_that_normalize_onto_another() {
+        let root = Location::Local(PathBuf::from("./out"));
+        for rel in ["a//b.json.gz", "a/./b.json.gz", "a/b.json.gz/"] {
+            batch_dest_key(&root, rel).expect_err(rel);
+        }
+    }
+
+    #[tokio::test]
+    async fn local_put_replaces_a_destination_symlink_instead_of_writing_through_it() {
+        let dir = std::env::temp_dir().join(format!("ct-put-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        let link = dir.join("out.json.gz");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        LocalObjectStore
+            .put(
+                "",
+                link.to_str().unwrap(),
+                Bytes::from_static(b"new"),
+                PutMeta {
+                    content_type: "application/x-gzip",
+                    content_encoding: "gzip",
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
+        assert!(
+            !std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn collect_local_skips_a_fifo() {
+        let dir = std::env::temp_dir().join(format!("ct-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.json.gz"), b"x").unwrap();
+        let fifo = dir.join("b.json.gz");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let keys = KeyFilter::compile(&cloudtrail_rs_core::config::Source {
+            include_key_regex: r"\.json\.gz$".to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let mut out = Vec::new();
+        collect_local(&dir, &dir, &keys, &mut out).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let rels: Vec<_> = out.iter().map(|o| o.rel.as_str()).collect();
+        assert_eq!(rels, ["a.json.gz"]);
     }
 
     /// A normal nested relative key is unaffected: it still maps under
