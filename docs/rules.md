@@ -80,16 +80,16 @@ rules:
 
 > **The wildcard cliff.** A single `[*]` anywhere in the ruleset — like `resources[*].ARN` above — disables the projected-parse optimization for the _whole_ ruleset, not just that rule: every record is now fully parsed instead of only the fields rules reference. Functionally identical, just slower; worth knowing before copying this example into a large ruleset.
 
-| Field              | Meaning                                                                                                                                                                                       |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `matches[].field`  | Dotted path, like v1's `field_name`, plus optional array subscripts: `resources[0].ARN` indexes one element, `resources[*].ARN` matches if _any_ element does.                                |
-| `matches[].regex`  | Same as v1: a Rust-regex pattern the resolved value must match.                                                                                                                               |
-| `matches[].equals` | The resolved value must equal this string exactly — no regex, no partial match.                                                                                                               |
-| `matches[].any_of` | The resolved value must equal one of these strings. Must not be empty.                                                                                                                        |
-| `matches[].absent` | `true`: the field must resolve to nothing (missing, `null`, or a non-scalar). `false`: it must resolve to a scalar. The only way to express "this field was never set" — inexpressible in v1. |
-| `matches[].negate` | Optional, default `false`. Inverts this one condition before the rule ANDs it with the others.                                                                                                |
+| Field              | Meaning                                                                                                                                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `matches[].field`  | Dotted path, like v1's `field_name`, plus optional array subscripts: `resources[0].ARN` indexes one element, `resources[*].ARN` matches if _any_ element does.                                                                                   |
+| `matches[].regex`  | Same as v1: a Rust-regex pattern the resolved value must match.                                                                                                                                                                                  |
+| `matches[].equals` | The resolved value must equal this string exactly — no regex, no partial match.                                                                                                                                                                  |
+| `matches[].any_of` | The resolved value must equal one of these strings. Must not be empty.                                                                                                                                                                           |
+| `matches[].absent` | `true`: the field must resolve to nothing (missing, `null`, or a non-scalar). `false`: it must resolve to a scalar. The only way to express "this field was never set" — inexpressible in v1.                                                    |
+| `matches[].negate` | Optional, default `false`. Inverts this one condition before the rule ANDs it with the others. A missing field makes a negated condition **true**, so a misspelled `field` widens the drop. Add `absent: false` on the same field to require it. |
 
-Exactly one of `regex` / `equals` / `any_of` / `absent` must be set per match; zero or more than one is a validation error at load, same tier as an uncompilable regex or an empty `matches` list.
+Exactly one of `regex` / `equals` / `any_of` / `absent` must be set per match; zero or more than one is a validation error at load, same tier as an uncompilable or empty regex or an empty `matches` list.
 
 ### A worked reference
 

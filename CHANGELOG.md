@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **BREAKING: an empty rule `regex` is rejected at load.** It matched every value, so a template variable that expanded to nothing could make a rule drop every record. Run `cloudtrail-rs validate` before upgrading: one such rule fails the whole ruleset. Write `.*` for a deliberate presence test.
+- **`validate` warns about a rule whose only positive conditions are match-anything regexes** (`.*`, `^`, `Foo|`), as it already did for negated/absent-only rules.
+- **Docs:** dry run consumes its events, so it must not be the only live consumer; a negated condition is true when its field is missing; who can write the rules or function configuration must be restricted.
 - **Settings validation rejects `processing.multipart_part_bytes` above 5 GiB** (S3's part maximum). A larger value passed validation and failed or aborted the Lambda on the first streamed object.
 - **Settings validation rejects a destination bucket that is also an allowed source bucket with an empty `destination.key_prefix`.** Every object from it would be refused as a self-trigger.
 - **A rule regex using `\<` or `\>` (word boundaries) is no longer indexed as a literal.** `^\<Foo$` was indexed under `<Foo`, so a record with `Foo` skipped the rule and was kept instead of dropped.
