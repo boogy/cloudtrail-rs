@@ -244,8 +244,7 @@ impl<'de> Visitor<'de> for RecordsVisitor<'_> {
         Ok(true)
     }
 
-    // `Records` present but not an array: still parses as *some* JSON value,
-    // matching buffer mode's fallback-to-`Value`-then-`Unrecognized`.
+    // `Records` present but not an array: `Unrecognized`, as in buffer mode.
     fn visit_bool<E>(self, _v: bool) -> Result<bool, E> {
         Ok(false)
     }

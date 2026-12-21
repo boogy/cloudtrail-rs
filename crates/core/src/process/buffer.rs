@@ -10,7 +10,7 @@ use bytes::Bytes;
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
-use serde_json::Value;
+use serde::de::{self, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::config::Processing;
@@ -133,6 +133,90 @@ fn gzip_compress_chunked(body: &[u8], level: u32, chunks: usize) -> Result<Vec<u
     Ok(out)
 }
 
+/// Validates `bytes` exactly as stream mode's envelope visitor does, without
+/// building a value tree: top-level keys as `String`, the first `Records` value
+/// as `deserialize_any`, everything else skipped.
+fn check_shape(bytes: &[u8]) -> Result<(), serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    de.deserialize_any(ShapeVisitor { records: false })?;
+    de.end()
+}
+
+/// `records: true` checks a first `Records` value; `false` the top level.
+struct ShapeVisitor {
+    records: bool,
+}
+
+impl<'de> Visitor<'de> for ShapeVisitor {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_bool<E>(self, _v: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _v: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _v: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _v: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E>(self, _v: &str) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        if self.records {
+            while seq.next_element::<&RawValue>()?.is_some() {}
+        } else {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+        }
+        Ok(())
+    }
+    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        if self.records {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            return Ok(());
+        }
+        let mut seen_records = false;
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "Records" && !seen_records {
+                seen_records = true;
+                map.next_value_seed(RecordsShape)?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct RecordsShape;
+
+impl<'de> de::DeserializeSeed<'de> for RecordsShape {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(ShapeVisitor { records: true })
+    }
+}
+
 /// Buffer-mode entry point: `MultiGzDecoder` → `Vec<&RawValue>` → evaluate →
 /// write surviving raw slices → gzip out as `Outcome::Written(Some(bytes))`.
 /// `max_object_bytes` bounds the decompressed size; exceeding it is an `Err`.
@@ -157,10 +241,9 @@ pub fn buffer_run(
     let records = match envelope {
         Some(envelope) => envelope.records,
         None => {
-            // Distinguish "not valid JSON at all" (an `Err`, retried via DLQ)
-            // from "valid JSON, just not the envelope" (`Unrecognized`, where
-            // the caller's policy applies).
-            return match serde_json::from_slice::<Value>(&decompressed) {
+            // Not the envelope: `Unrecognized` if stream mode would accept the
+            // bytes, an `Err` (retried via DLQ) otherwise.
+            return match check_shape(&decompressed) {
                 // An empty tally, not the records seen so far: there were
                 // none, and stream mode reports 0/0/0 for these same bytes.
                 Ok(_) => Ok((Outcome::Unrecognized, tally)),
@@ -216,6 +299,7 @@ mod tests {
     use crate::config::rules::RuleSet;
     use crate::metrics::Metrics;
     use crate::testing::corpus;
+    use serde_json::Value;
 
     fn engine_from_yaml(yaml: &[u8]) -> Engine {
         let rule_set = RuleSet::parse(yaml).expect("ruleset must parse");

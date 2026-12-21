@@ -167,6 +167,62 @@ async fn top_level_scalar_is_unrecognized() {
 }
 
 #[tokio::test]
+async fn deeply_nested_non_envelope_json_is_unrecognized() {
+    let body = format!(r#"{{"x":{}0{}}}"#, "[".repeat(500), "]".repeat(500));
+    assert_parity(
+        "500-deep array in a non-Records value",
+        &gzip(body.as_bytes()),
+        &no_op_engine(),
+        Verdict::Unrecognized,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_lone_surrogate_outside_records_is_unrecognized() {
+    assert_parity(
+        "lone surrogate in a non-Records value",
+        &gzip(br#"{"x":"\ud800"}"#),
+        &no_op_engine(),
+        Verdict::Unrecognized,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn invalid_utf8_outside_records_is_unrecognized() {
+    assert_parity(
+        "invalid UTF-8 in a non-Records value",
+        &gzip(b"{\"x\":\"\xff\"}"),
+        &no_op_engine(),
+        Verdict::Unrecognized,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_lone_surrogate_as_the_records_string_is_an_error() {
+    assert_parity(
+        "Records is a string holding a lone surrogate",
+        &gzip(br#"{"Records":"\ud800"}"#),
+        &no_op_engine(),
+        Verdict::JsonError,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn invalid_utf8_in_a_top_level_key_is_an_error() {
+    assert_parity(
+        "invalid UTF-8 in a top-level key",
+        &gzip(b"{\"\xff\":1}"),
+        &no_op_engine(),
+        Verdict::JsonError,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn top_level_null_is_unrecognized() {
     assert_parity(
         "top-level JSON null",
