@@ -19,6 +19,7 @@ bytes = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 percent-encoding = "2"
 regex = "1.13.1"
+regex-syntax = { version = "0.8.12", default-features = false }
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

@@ -358,6 +358,25 @@ mod tests {
     }
 
     #[test]
+    fn word_boundary_rule_drops_through_the_index() {
+        let rules = br#"
+version: 2.0.0
+rules:
+  - name: Word boundary
+    matches:
+      - field: eventName
+        regex: '^\<Foo$'
+"#;
+        let engine = Engine::new(RuleSet::parse(rules).unwrap()).unwrap();
+        let record = json!({"eventName": "Foo"});
+        assert_eq!(
+            engine.evaluate_linear(&record),
+            Decision::Drop { rule_idx: 0 }
+        );
+        assert_eq!(engine.evaluate(&record), Decision::Drop { rule_idx: 0 });
+    }
+
+    #[test]
     fn same_record_different_source_ip_is_kept() {
         let engine = engine();
         let record = json!({
