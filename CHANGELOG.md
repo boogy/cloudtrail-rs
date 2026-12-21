@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`s3://` rules are capped at 4 MiB.** A larger object, declared or streamed, fails the load instead of being read into memory whole.
 - **`cli filter` skips symlinked directories** under a local source; a link back to a parent made it walk the tree until the OS refused.
 - **`rules.expected_bucket_owner` is reported only where it applies.** The startup log and `cli validate-settings` showed it as an active control for `ssm://` and `file://` rules, which never send it.
+- **`cli filter` without `--settings` refuses to run while `CT_*` variables are set.** They apply only through `--settings`, so an exported `CT_SOURCE_BUCKETS`, `CT_DRY_RUN` or owner check was silently off.
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
 
 ### Changed

@@ -100,7 +100,7 @@ Output is always gzip-faithful `.json.gz` with the canonical `application/x-gzip
 
 ### `--settings`: filter the way the deployment filters
 
-Pass the deployment's settings document and a backfill selects and processes exactly the objects production would. Without it, built-in defaults apply. Honoured:
+Pass the deployment's settings document and a backfill selects and processes exactly the objects production would. Without it, built-in defaults apply, and `filter` refuses to run while any `CT_*` variable is set, since none of them would take effect. Honoured:
 
 | Setting                             | Effect on `filter`                                                                                                                                                                                                                                 |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
