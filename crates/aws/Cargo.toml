@@ -9,7 +9,7 @@ publish.workspace = true
 cloudtrail-rs-core = { path = "../core" }
 async-trait = "0.1"
 bytes = "1"
-tokio = { version = "1", features = ["io-util"] }
+tokio = { version = "1", features = ["io-util", "time"] }
 tracing = "0.1"
 aws-config = { version = "1", default-features = false }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio"] }

@@ -14,7 +14,7 @@ concurrency:
 jobs:
   # ---------------------------------------------------------------------------
   # SINGLE SOURCE OF TRUTH for the Lambda module set. Every downstream job — the
-  # build loop, the image matrix, the scan matrix — derives its list from here.
+  # build loop, the image matrix — derives its list from here.
   # Add or remove a module in `modules` below and it flows through the entire
   # release with no other edits.
   #   modules_list -> space-separated, for shell `for` loops
@@ -34,11 +34,31 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag is on main
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::$GITHUB_REF_NAME does not point at a commit on main"
+            exit 1
+          }
 
       # `cargo metadata --no-deps` resolves nothing and hits no network; the
       # runner's preinstalled cargo is enough, no toolchain setup needed.
       - name: Verify tag matches workspace version
         run: make version-check TAG="${GITHUB_REF_NAME}"
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-deny
+
+      # Trivy cannot see crates inside a static binary. Accept an advisory via
+      # `ignore` in deny.toml.
+      - name: Check dependency advisories
+        run: cargo deny check advisories
 
       - name: Define modules
         id: def
@@ -77,16 +97,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           target: ${{ matrix.target }}
           cache: false
-
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-${{ matrix.target }}
 
       # musl-gcc provides the target C toolchain for the `ring` C sources. The
       # native-arch build needs no cross-linker: rustc links musl self-contained.
@@ -149,16 +164,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           target: aarch64-apple-darwin
           cache: false
-
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-aarch64-apple-darwin
 
       - name: Build CLI
         env:
@@ -181,14 +191,71 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
+  # Publish gate: every module must scan clean and start before the GitHub
+  # Release, any image or the Homebrew cask goes out.
+  # ---------------------------------------------------------------------------
+  scan:
+    name: Scan ${{ matrix.module }} ${{ matrix.arch }}
+    needs: [setup, build]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.setup.outputs.modules_json) }}
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bins-*
+          path: bins
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The arch check fails if an arch is built but missing from this matrix.
+      - name: Build scan candidate
+        env:
+          MODULE: ${{ matrix.module }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          archs="$(find bins -mindepth 1 -maxdepth 1 -name 'bins-*' | sort | xargs)"
+          [ "$archs" = "bins/bins-amd64 bins/bins-arm64" ]
+          mkdir -p "ctx/linux/$ARCH"
+          cp "bins/bins-$ARCH/lambda-$MODULE/bootstrap" "ctx/linux/$ARCH/bootstrap"
+          docker buildx build --load --provenance=false -f docker/Dockerfile.lambda \
+            --platform "linux/$ARCH" -t scan:candidate ctx
+
+      # With no settings the binary logs its start line, then exits non-zero.
+      - name: Smoke test
+        run: |
+          out="$(docker run --rm scan:candidate 2>&1 || true)"
+          echo "$out"
+          grep -q "cloudtrail-rs starting" <<<"$out"
+
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan:candidate
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
+  # ---------------------------------------------------------------------------
   # Assemble the GitHub Release from every arch (linux musl + darwin): one
   # checksums.txt over all archives, cosign keyless signature of it, then the
   # release itself. Provenance is attested over the archives + checksums.
   # ---------------------------------------------------------------------------
   release:
     name: GitHub Release
-    needs: [build, build-macos]
+    needs: [build, build-macos, scan]
     runs-on: ubuntu-latest
+    outputs:
+      latest: ${{ steps.latest.outputs.latest }}
     permissions:
       contents: write # create the GitHub Release + upload artifacts
       id-token: write # cosign keyless + provenance OIDC
@@ -207,7 +274,7 @@ jobs:
           path: dist
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Checksums + signature
         working-directory: dist
@@ -219,25 +286,12 @@ jobs:
           # --output-certificate flags are ignored and a single --bundle (sig + cert)
           # is written instead. Verify with:
           #   cosign verify-blob --bundle checksums.txt.cosign.bundle \
-          #     --certificate-identity-regexp '^https://github.com/<owner>/cloudtrail-rs/' \
+          #     --certificate-identity https://github.com/<owner>/cloudtrail-rs/.github/workflows/release.yml@refs/tags/<tag> \
           #     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
           #     checksums.txt
           cosign sign-blob \
             --bundle=checksums.txt.cosign.bundle \
             --yes checksums.txt
-
-      # generate_release_notes builds GitHub's auto changelog (merged PRs since the
-      # previous tag, new contributors, a Full Changelog compare link) — the
-      # equivalent of goreleaser's `changelog: use: github`. prerelease is set from
-      # a '-' in the tag (v1.2.3-rc.1), matching goreleaser's `prerelease: auto`.
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        with:
-          name: ${{ github.ref_name }}
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          fail_on_unmatched_files: true
-          files: dist/*
 
       - name: Attest build provenance for archives
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -247,14 +301,34 @@ jobs:
             dist/*.tar.gz
             dist/checksums.txt
 
+      - name: Check whether this is the highest version
+        id: latest
+        run: |
+          set -euo pipefail
+          latest="$(make -s is-latest TAG="$GITHUB_REF_NAME")"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+      # generate_release_notes builds GitHub's auto changelog (merged PRs since the
+      # previous tag, new contributors, a Full Changelog compare link) — the
+      # equivalent of goreleaser's `changelog: use: github`. prerelease is set from
+      # a '-' in the tag (v1.2.3-rc.1), matching goreleaser's `prerelease: auto`.
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ steps.latest.outputs.latest }}
+          fail_on_unmatched_files: true
+          files: dist/*
+
   # ---------------------------------------------------------------------------
   # One multi-arch container image per Lambda module. buildx stitches the two
-  # arches from the pre-built binaries via a COPY-only Dockerfile (no QEMU),
-  # pushes to GHCR + Docker Hub, and cosign signs the manifest by digest.
+  # arches from the pre-built binaries via a COPY-only Dockerfile (no QEMU).
   # ---------------------------------------------------------------------------
   images:
     name: Image ${{ matrix.module }}
-    needs: [setup, build]
+    needs: [setup, build, scan]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -284,6 +358,7 @@ jobs:
           m='${{ matrix.module }}'
           version="${GITHUB_REF_NAME#v}"
           ghcr_ns="${GHCR_NS,,}"
+          latest="$(make -s is-latest TAG="$GITHUB_REF_NAME")"
 
           # Derive the platform set from whatever bins-<arch> artifacts the build
           # matrix produced (each downloads to bins/bins-<arch>/). Add an arch to
@@ -304,8 +379,7 @@ jobs:
             echo "tags<<EOF"
             echo "ghcr.io/${ghcr_ns}/cloudtrail-rs:lambda-${m}-${version}"
             echo "docker.io/${DOCKERHUB_NS}/cloudtrail-rs:lambda-${m}-${version}"
-            # -latest only on a non-prerelease tag (no '-' in the version).
-            if [[ "$version" != *-* ]]; then
+            if [[ "$latest" == true ]]; then
               echo "ghcr.io/${ghcr_ns}/cloudtrail-rs:lambda-${m}-latest"
               echo "docker.io/${DOCKERHUB_NS}/cloudtrail-rs:lambda-${m}-latest"
             fi
@@ -319,7 +393,7 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -335,16 +409,16 @@ jobs:
           username: ${{ secrets.DOCKER_HUB_USER }}
           password: ${{ secrets.DOCKER_HUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build and push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ctx
           file: ctx/Dockerfile
           platforms: ${{ steps.ctx.outputs.platforms }}
-          push: true
           provenance: false
-          tags: ${{ steps.ctx.outputs.tags }}
+          # Untagged until signed: a failed signature must not move any tag.
+          outputs: type=image,"name=${{ steps.ctx.outputs.ghcr_image }},${{ steps.ctx.outputs.dockerhub_image }}",push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.source=https://github.com/boogy/cloudtrail-rs
             org.opencontainers.image.version=${{ github.ref_name }}
@@ -359,70 +433,25 @@ jobs:
           cosign sign --yes "${{ steps.ctx.outputs.ghcr_image }}@${DIGEST}"
           cosign sign --yes "${{ steps.ctx.outputs.dockerhub_image }}@${DIGEST}"
 
-  # ---------------------------------------------------------------------------
-  # Trivy-scan each published module image; fail on fixable HIGH/CRITICAL.
-  # ---------------------------------------------------------------------------
-  scan:
-    name: Scan images
-    needs: [setup, images]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ${{ fromJSON(needs.setup.outputs.modules_json) }}
-    steps:
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Resolve image ref
-        id: ref
+      - name: Tag the signed manifest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.ctx.outputs.tags }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          owner="${{ github.repository_owner }}"
-          echo "image=ghcr.io/${owner,,}/cloudtrail-rs:lambda-${{ matrix.module }}-${version}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Wait for image to be pullable
-        run: |
-          for i in $(seq 1 10); do
-            if docker pull "${{ steps.ref.outputs.image }}"; then
-              exit 0
-            fi
-            echo "image not ready yet (attempt $i), retrying in 15s..."
-            sleep 15
-          done
-          echo "image never became pullable: ${{ steps.ref.outputs.image }}"
-          exit 1
-
-      - name: Trivy image scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ steps.ref.outputs.image }}
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-          ignore-unfixed: true
+          set -euo pipefail
+          while read -r tag; do
+            docker buildx imagetools create -t "$tag" "${tag%:*}@${DIGEST}"
+            [ "$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')" = "$DIGEST" ]
+          done <<<"$TAGS"
 
       - name: Summary
-        if: always()
+        env:
+          IMAGE: ${{ steps.ctx.outputs.ghcr_image }}@${{ steps.build.outputs.digest }}
         run: |
           {
-            echo "### lambda-${{ matrix.module }} — ${{ steps.ref.outputs.version }}"
+            echo "### lambda-${{ matrix.module }} — ${GITHUB_REF_NAME#v}"
             echo ""
-            echo "Image: \`${{ steps.ref.outputs.image }}\`"
-            echo ""
-            echo "Deploy to Lambda (container image):"
-            echo '```sh'
-            echo "aws lambda update-function-code \\"
-            echo "  --function-name my-lambda-${{ matrix.module }} \\"
-            echo "  --image-uri ${{ steps.ref.outputs.image }}"
-            echo '```'
+            echo "Image: \`$IMAGE\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
@@ -430,12 +459,12 @@ jobs:
   #   brew install <owner>/tap/cloudtrail-rs
   # Renders the cask from the darwin archive built above and pushes it with a PAT
   # (HOMEBREW_TAP_TOKEN, repo scope on the tap) — the default GITHUB_TOKEN can't
-  # push to another repo. Skipped on prereleases so a `-rc` never moves the tap.
+  # push to another repo. Only the highest non-prerelease version moves the tap.
   # ---------------------------------------------------------------------------
   homebrew:
     name: Homebrew cask
     needs: release
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ needs.release.outputs.latest == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download darwin archive

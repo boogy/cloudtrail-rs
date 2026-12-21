@@ -288,6 +288,43 @@ rules:
     std::fs::remove_dir_all(&out_dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn filter_directory_reads_symlinked_files_and_skips_symlinked_directories() {
+    let in_dir = temp_path("filter-symlink-in");
+    let out_dir = temp_path("filter-symlink-out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    std::fs::write(
+        in_dir.join("a.json.gz"),
+        gzip_bytes(br#"{"Records":[{"eventName":"ConsoleLogin"}]}"#),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("a.json.gz", in_dir.join("link.json.gz")).unwrap();
+    std::os::unix::fs::symlink(".", in_dir.join("loop")).unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(&in_dir)
+        .arg(&out_dir)
+        .arg("--rules")
+        .arg(example_rules_path())
+        .assert();
+    let output = assert.get_output();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out_dir.join("a.json.gz").exists());
+    assert!(out_dir.join("link.json.gz").exists());
+    assert!(!out_dir.join("loop").exists());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("skipping symlinked directory"));
+
+    std::fs::remove_dir_all(&in_dir).unwrap();
+    std::fs::remove_dir_all(&out_dir).unwrap();
+}
+
 #[test]
 fn test_command_reports_per_record_keep_drop_and_summary() {
     let rules_path = temp_path("test-cmd-rules");
@@ -350,6 +387,7 @@ fn validate_settings_accepts_defaults_via_env_only() {
         .unwrap()
         .arg("validate-settings")
         .env("CT_DEST_BUCKET", "env-only-bucket")
+        .env("CT_RULES_URI", "file:///unused.yaml")
         .assert();
     let output = assert.get_output();
 
@@ -366,11 +404,73 @@ fn validate_settings_accepts_defaults_via_env_only() {
 }
 
 #[test]
+fn validate_settings_shows_the_rules_owner_unused_for_non_s3_rules() {
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate-settings")
+        .env("CT_DEST_BUCKET", "b")
+        .env("CT_RULES_URI", "ssm:///ct/rules")
+        .env("CT_RULES_EXPECTED_BUCKET_OWNER", "777788889999")
+        .assert();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+
+    assert!(
+        stdout.contains("rules.expected_bucket_owner:       not used (rules.uri is not s3://)"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn validate_settings_warns_about_an_unknown_ct_variable() {
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate-settings")
+        .env("CT_DEST_BUCKET", "env-only-bucket")
+        .env("CT_RULES_URI", "file:///unused.yaml")
+        .env("CT_SOURCE_ALLOWED_BUCKETS", "logs")
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+
+    assert!(
+        stderr.contains("CT_SOURCE_ALLOWED_BUCKETS is not a known setting"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("CT_DEST_BUCKET"), "stderr: {stderr}");
+}
+
+#[test]
+fn filter_with_settings_warns_about_an_unknown_ct_variable() {
+    let path = temp_path("filter-unknown-ct.yaml");
+    std::fs::write(
+        &path,
+        b"version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: file-bucket\n",
+    )
+    .unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .args(["filter", "/nonexistent/in", "/nonexistent/out"])
+        .args(["--rules", "/nonexistent/rules.yaml", "--settings"])
+        .arg(&path)
+        .env("CT_SOURCE_BUCKET", "logs")
+        .assert();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+
+    assert!(
+        stderr.contains("CT_SOURCE_BUCKET is not a known setting"),
+        "stderr: {stderr}"
+    );
+
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
 fn validate_settings_accepts_a_valid_file() {
     let path = temp_path("validate-settings-good.yaml");
     std::fs::write(
         &path,
-        b"version: 1\ndestination:\n  bucket: file-bucket\nprocessing:\n  gzip_level: 9\n",
+        b"version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: file-bucket\nprocessing:\n  gzip_level: 9\n",
     )
     .unwrap();
 
@@ -388,6 +488,9 @@ fn validate_settings_accepts_a_valid_file() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("file-bucket"));
+    for unset_control in ["any bucket", "not checked"] {
+        assert!(stdout.contains(unset_control), "stdout: {stdout}");
+    }
 
     std::fs::remove_file(&path).unwrap();
 }
@@ -397,7 +500,7 @@ fn validate_settings_rejects_gzip_level_above_nine() {
     let path = temp_path("validate-settings-bad-gzip.yaml");
     std::fs::write(
         &path,
-        b"version: 1\ndestination:\n  bucket: b\nprocessing:\n  gzip_level: 11\n",
+        b"version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: b\nprocessing:\n  gzip_level: 11\n",
     )
     .unwrap();
 
@@ -426,7 +529,7 @@ fn validate_settings_rejects_max_object_bytes_below_stream_threshold() {
     let path = temp_path("validate-settings-bad-thresholds.yaml");
     std::fs::write(
         &path,
-        b"version: 1\ndestination:\n  bucket: b\nprocessing:\n  stream_threshold_bytes: 100\n  max_object_bytes: 10\n",
+        b"version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: b\nprocessing:\n  stream_threshold_bytes: 100\n  max_object_bytes: 10\n",
     )
     .unwrap();
 
@@ -453,7 +556,11 @@ fn validate_settings_rejects_max_object_bytes_below_stream_threshold() {
 #[test]
 fn validate_settings_env_override_wins_over_file() {
     let path = temp_path("validate-settings-env-override.yaml");
-    std::fs::write(&path, b"version: 1\ndestination:\n  bucket: file-bucket\n").unwrap();
+    std::fs::write(
+        &path,
+        b"version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: file-bucket\n",
+    )
+    .unwrap();
 
     let assert = Command::cargo_bin("cloudtrail-rs")
         .unwrap()
@@ -527,7 +634,7 @@ fn filter_settings_key_regexes_select_the_production_object_set() {
          source:\n  \
            include_key_regex: \"\\\\.log\\\\.gz$\"\n  \
            exclude_key_regex: \"(^|/)skipme/\"\n\
-         destination:\n  bucket: unused-by-the-cli\n",
+         rules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n",
     );
 
     let in_dir = temp_path("filter-keys-in");
@@ -591,7 +698,7 @@ fn filter_settings_stream_mode_round_trips_and_leaves_no_partial() {
     let settings_path = write_settings(
         "filter-stream-settings.yaml",
         "version: 1\n\
-         destination:\n  bucket: unused-by-the-cli\n\
+         rules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n\
          processing:\n  mode: stream\n  \
            stream_threshold_bytes: 1024\n  max_object_bytes: 1024\n",
     );
@@ -678,16 +785,20 @@ fn filter_retries_an_oversized_object_through_stream_in_every_mode() {
     let caps = "processing:\n  stream_threshold_bytes: 1024\n  max_object_bytes: 1024\n  mode: ";
     let auto_settings = write_settings(
         "filter-oversize-auto.yaml",
-        &format!("version: 1\ndestination:\n  bucket: unused-by-the-cli\n{caps}auto\n"),
+        &format!(
+            "version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n{caps}auto\n"
+        ),
     );
     let buffer_settings = write_settings(
         "filter-oversize-buffer.yaml",
-        &format!("version: 1\ndestination:\n  bucket: unused-by-the-cli\n{caps}buffer\n"),
+        &format!(
+            "version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n{caps}buffer\n"
+        ),
     );
     let error_settings = write_settings(
         "filter-oversize-error.yaml",
         &format!(
-            "version: 1\ndestination:\n  bucket: unused-by-the-cli\n{caps}buffer\n\
+            "version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n{caps}buffer\n\
              behavior:\n  on_object_too_large: error\n"
         ),
     );
@@ -765,7 +876,7 @@ fn filter_batch_continues_past_a_failure_and_exits_nonzero() {
     let settings_path = write_settings(
         "filter-failure-settings.yaml",
         "version: 1\n\
-         destination:\n  bucket: unused-by-the-cli\n\
+         rules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n\
          behavior:\n  on_parse_error: error\n",
     );
 
@@ -872,7 +983,7 @@ fn filter_settings_dry_run_evaluates_and_writes_nothing() {
     let settings_path = write_settings(
         "filter-dryrun-settings.yaml",
         "version: 1\n\
-         destination:\n  bucket: unused-by-the-cli\n\
+         rules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n\
          behavior:\n  dry_run: true\n",
     );
 
@@ -941,7 +1052,7 @@ fn filter_settings_on_unrecognized_object_skip_does_not_copy() {
     let settings_path = write_settings(
         "filter-unrecognized-settings.yaml",
         "version: 1\n\
-         destination:\n  bucket: unused-by-the-cli\n\
+         rules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n\
          behavior:\n  on_unrecognized_object: skip\n",
     );
     let skipped_path = temp_path("filter-unrecognized-skipped.json.gz");
@@ -1008,7 +1119,7 @@ fn filter_buffer_mode_caps_the_fetch_not_only_the_decompressed_body() {
     let buffer_settings = write_settings(
         "filter-fetchcap-buffer.yaml",
         &format!(
-            "version: 1\ndestination:\n  bucket: unused-by-the-cli\n{caps}buffer\n\
+            "version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n{caps}buffer\n\
              behavior:\n  on_object_too_large: error\n"
         ),
     );
@@ -1036,7 +1147,9 @@ fn filter_buffer_mode_caps_the_fetch_not_only_the_decompressed_body() {
     // The cap is a buffer-mode cap, not a ceiling on a backfill.
     let auto_settings = write_settings(
         "filter-fetchcap-auto.yaml",
-        &format!("version: 1\ndestination:\n  bucket: unused-by-the-cli\n{caps}auto\n"),
+        &format!(
+            "version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n{caps}auto\n"
+        ),
     );
     let auto_out = temp_path("filter-fetchcap-auto-output.json.gz");
     let assert = Command::cargo_bin("cloudtrail-rs")
@@ -1078,7 +1191,7 @@ fn filter_buffer_mode_at_uncapped_max_object_bytes_reads_the_whole_object() {
 
     let settings_path = write_settings(
         "filter-nocap-settings.yaml",
-        "version: 1\ndestination:\n  bucket: unused-by-the-cli\n\
+        "version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n\
          processing:\n  mode: buffer\n  max_object_bytes: 18446744073709551615\n",
     );
     let output_path = temp_path("filter-nocap-output.json.gz");
@@ -1125,7 +1238,7 @@ fn filter_dry_run_previews_an_oversized_object_through_stream_mode() {
     let settings_path = write_settings(
         "filter-dryrun-stream-settings.yaml",
         &format!(
-            "version: 1\ndestination:\n  bucket: unused-by-the-cli\n{caps}\
+            "version: 1\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n{caps}\
              behavior:\n  dry_run: true\n"
         ),
     );
@@ -1169,7 +1282,7 @@ fn filter_dry_run_reports_unrecognized_objects() {
     let settings_path = write_settings(
         "filter-dryrun-unrec-settings.yaml",
         "version: 1\n\
-         destination:\n  bucket: unused-by-the-cli\n\
+         rules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n\
          behavior:\n  dry_run: true\n",
     );
 
@@ -1271,7 +1384,7 @@ fn filter_stream_mode_copies_an_unrecognized_object_verbatim() {
     let settings_path = write_settings(
         "filter-stream-unrec-settings.yaml",
         "version: 1\n\
-         destination:\n  bucket: unused-by-the-cli\n\
+         rules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\n\
          processing:\n  mode: stream\n",
     );
     let output_path = temp_path("filter-stream-unrec-output.json.gz");
@@ -1340,4 +1453,54 @@ fn validate_max_unindexed_gates_an_unindexable_ruleset() {
     );
 
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn validate_warns_about_a_rule_with_only_negated_conditions() {
+    let path = temp_path("validate-unanchored.yaml");
+    std::fs::write(
+        &path,
+        b"version: 2.0.0\nrules:\n  - name: NotKms\n    matches:\n      - field: eventSource\n        equals: kms.amazonaws.com\n        negate: true\n",
+    )
+    .unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate")
+        .arg(&path)
+        .assert();
+    let output = assert.get_output();
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("\"NotKms\" has only negated/absent conditions"),
+        "stderr: {stderr}"
+    );
+
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn filter_settings_refuse_an_s3_source_outside_allowed_buckets() {
+    let path = temp_path("filter-allowed-buckets.yaml");
+    std::fs::write(
+        &path,
+        b"source:\n  allowed_buckets: [trail-bucket]\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: dest\n",
+    )
+    .unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .args(["filter", "s3://other-bucket/logs/", "out/"])
+        .args(["--rules", "/nonexistent-rules.yaml", "--settings"])
+        .arg(&path)
+        .assert()
+        .failure();
+    std::fs::remove_file(&path).unwrap();
+
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(
+        stderr.contains("\"other-bucket\" is not in source.allowed_buckets"),
+        "{stderr}"
+    );
 }

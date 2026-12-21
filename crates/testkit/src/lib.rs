@@ -22,4 +22,4 @@ pub mod runtime_api;
 /// content itself: deep dot paths, unresolvable leaves, byte-exact survival.
 pub use cloudtrail_rs_core::testing::corpus;
 
-pub use runtime_api::{FakeRuntimeApi, LambdaProcess, Outcome};
+pub use runtime_api::{FakeRuntimeApi, LambdaProcess, Outcome, cold_start_stdout};

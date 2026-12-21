@@ -1,8 +1,6 @@
-//! Parses the `ssm://` / `s3://` / `file://` scheme strings used for both
-//! `rules.uri` and (indirectly) `SETTINGS_URI`. Resolving
-//! `Ssm`/`S3` into bytes needs an AWS SDK, which `core` does not depend on —
-//! that is `cloudtrail-rs-aws`'s job. `File` is resolved right here, by
-//! `FileConfigSource`.
+//! Parses the `ssm://` / `s3://` / `file://` forms of `rules.uri`. Resolving
+//! `Ssm`/`S3` into bytes needs an AWS SDK, so `cloudtrail-rs-aws` does it;
+//! `File` is resolved by `FileConfigSource`.
 
 use crate::error::ConfigError;
 
@@ -15,11 +13,34 @@ pub enum ConfigUri {
 }
 
 impl ConfigUri {
-    /// Parses `uri`, rejecting any scheme other than the three above.
+    /// Parses `uri`, rejecting any other scheme and any component that cannot load.
     pub fn parse(uri: &str) -> Result<Self, ConfigError> {
+        let required = |part: &str, name: &str| {
+            if part.trim().is_empty() {
+                return Err(ConfigError::Source(format!(
+                    "invalid config uri {uri:?}: empty {name}"
+                )));
+            }
+            Ok(part.to_string())
+        };
+        let unpadded = |part: &str, name: &str| {
+            let part = required(part, name)?;
+            if part.trim() != part {
+                return Err(ConfigError::Source(format!(
+                    "invalid config uri {uri:?}: {name} is padded with whitespace"
+                )));
+            }
+            Ok(part)
+        };
         if let Some(path) = uri.strip_prefix("ssm://") {
+            if path.contains('/') && !path.starts_with('/') && !path.starts_with("arn:") {
+                return Err(ConfigError::Source(format!(
+                    "invalid config uri {uri:?}: a parameter name containing `/` must start \
+                     with one, as in \"ssm:///{path}\""
+                )));
+            }
             return Ok(Self::Ssm {
-                path: path.to_string(),
+                path: unpadded(path, "parameter name")?,
             });
         }
         if let Some(rest) = uri.strip_prefix("s3://") {
@@ -29,13 +50,13 @@ impl ConfigUri {
                 ))
             })?;
             return Ok(Self::S3 {
-                bucket: bucket.to_string(),
-                key: key.to_string(),
+                bucket: unpadded(bucket, "bucket")?,
+                key: unpadded(key, "key")?,
             });
         }
         if let Some(path) = uri.strip_prefix("file://") {
             return Ok(Self::File {
-                path: path.to_string(),
+                path: unpadded(path, "path")?,
             });
         }
         Err(ConfigError::Source(format!(
@@ -51,11 +72,51 @@ mod tests {
     #[test]
     fn parses_ssm_scheme() {
         assert_eq!(
-            ConfigUri::parse("ssm://path/to/param").unwrap(),
+            ConfigUri::parse("ssm:///path/to/param").unwrap(),
             ConfigUri::Ssm {
-                path: "path/to/param".to_string()
+                path: "/path/to/param".to_string()
             }
         );
+    }
+
+    #[test]
+    fn accepts_flat_versioned_and_arn_ssm_names() {
+        for name in [
+            "rules",
+            "rules:3",
+            "/ct/rules:live",
+            "arn:aws:ssm:eu-west-1:111122223333:parameter/ct/rules",
+        ] {
+            assert_eq!(
+                ConfigUri::parse(&format!("ssm://{name}")).unwrap(),
+                ConfigUri::Ssm {
+                    path: name.to_string()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_an_ssm_path_without_a_leading_slash() {
+        let err = ConfigUri::parse("ssm://ct/rules").unwrap_err().to_string();
+        assert!(err.contains("ssm:///ct/rules"), "{err}");
+    }
+
+    #[test]
+    fn rejects_a_padded_component_in_every_scheme() {
+        for uri in [
+            "s3://bucket /k",
+            "s3:// bucket/k",
+            "s3://bucket/k ",
+            "s3://bucket/k\n",
+            "ssm:///ct/rules\n",
+            "ssm:// rules",
+            "file:///var/task/rules.yaml\n",
+            "file:// rules.yaml",
+        ] {
+            let err = ConfigUri::parse(uri).expect_err(uri).to_string();
+            assert!(err.contains("padded with whitespace"), "{uri}: {err}");
+        }
     }
 
     #[test]
@@ -95,6 +156,20 @@ mod tests {
         let err = ConfigUri::parse("http://example.com/rules.yaml")
             .expect_err("unknown scheme must be rejected");
         assert!(matches!(err, ConfigError::Source(_)));
+    }
+
+    #[test]
+    fn rejects_an_empty_component_in_every_scheme() {
+        for (uri, part) in [
+            ("ssm://", "parameter name"),
+            ("s3:///rules.yaml", "bucket"),
+            ("s3://bucket/", "key"),
+            ("s3:// /rules.yaml", "bucket"),
+            ("file://", "path"),
+        ] {
+            let err = ConfigUri::parse(uri).expect_err(uri).to_string();
+            assert!(err.contains(&format!("empty {part}")), "{uri}: {err}");
+        }
     }
 
     #[test]

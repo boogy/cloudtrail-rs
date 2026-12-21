@@ -1,0 +1,51 @@
+//! `CT_LOG_LEVEL` must reach the subscriber `main` installs.
+
+use cloudtrail_rs_testkit::cold_start_stdout;
+
+const BIN: &str = env!("CARGO_BIN_EXE_bootstrap-s3");
+const START_LINE: &str = "cloudtrail-rs starting";
+
+fn stdout_at(level: &str) -> String {
+    cold_start_stdout(
+        BIN,
+        &[
+            ("CT_DEST_BUCKET", "dest"),
+            ("CT_RULES_URI", "file:///nonexistent.yaml"),
+            ("CT_LOG_LEVEL", level),
+            ("AWS_REGION", "us-east-1"),
+        ],
+    )
+}
+
+#[test]
+fn log_level_filters_the_lambda_log() {
+    for level in ["info", "debug"] {
+        assert!(stdout_at(level).contains(START_LINE), "level {level}");
+    }
+
+    let out = stdout_at("error");
+    assert!(!out.contains(START_LINE), "{out}");
+    assert!(out.contains("initial rules load failed"), "{out}");
+}
+
+#[test]
+fn start_line_is_logged_even_when_settings_are_invalid() {
+    assert!(cold_start_stdout(BIN, &[]).contains(START_LINE));
+}
+
+#[test]
+fn controls_and_unknown_variables_are_logged() {
+    let out = cold_start_stdout(
+        BIN,
+        &[
+            ("CT_DEST_BUCKET", "dest"),
+            ("CT_RULES_URI", "file:///nonexistent.yaml"),
+            ("CT_SOURCE_BUCKETS", "trail-bucket"),
+            ("CT_SOURCE_ALLOWED_BUCKETS", "typo"),
+            ("AWS_REGION", "us-east-1"),
+        ],
+    );
+    assert!(out.contains("effective controls"), "{out}");
+    assert!(out.contains("trail-bucket"), "{out}");
+    assert!(out.contains("CT_SOURCE_ALLOWED_BUCKETS"), "{out}");
+}

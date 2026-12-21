@@ -314,9 +314,9 @@ impl Engine {
         let event_source = slots[self.event_source_slot].as_deref();
         let event_name = slots[self.event_name_slot].as_deref();
         let candidates = self.index.candidates_for(event_source, event_name);
-        for rule_idx in 0..self.index.rule_count() {
+        for (rule_idx, rule) in self.rules.iter().enumerate() {
             if candidates.permits(rule_idx)
-                && self.rules[rule_idx]
+                && rule
                     .matches
                     .iter()
                     .all(|m| Self::match_fires_projected(m, &slots))

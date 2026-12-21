@@ -42,7 +42,7 @@ The S3/SNS/SQS decoders skip any notification record whose `eventName` is not an
 
 ```sh
 cargo install cargo-lambda
-cargo lambda build --release --arm64 -p cloudtrail-rs-lambda-s3
+cargo lambda build --profile dist --arm64 -p cloudtrail-rs-lambda-s3
 # repeat -p for lambda-sns / lambda-sqs / lambda-eventbridge
 ```
 
@@ -50,12 +50,12 @@ Target: `aarch64-unknown-linux-musl`. Runtime: `provided.al2023`.
 
 > **The `aws-lc-rs` vs `ring` gotcha.** The AWS SDK connector uses rustls with the **`ring`** crypto provider (see `crates/aws/src/http_client.rs`), _not_ the default `aws-lc-rs`. `aws-lc-rs` needs a working C toolchain for the musl cross-build and is the usual cause of a build that succeeds locally and fails only in CI. Keep `ring`.
 
-The workspace's release profile (`lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`) is set in the root `Cargo.toml` and trims cold-start binary size.
+Build with the `dist` profile (`opt-level = 3`, thin LTO), the one the shipped artifacts use. The `release` profile is `opt-level = 1` without LTO: it exists for fast CI builds and filters noticeably slower.
 
 The CLI is a normal host binary, no `cargo lambda` needed:
 
 ```sh
-cargo build --release -p cloudtrail-rs
+cargo build --profile dist -p cloudtrail-rs
 ```
 
 The release pipeline builds both musl arches (`aarch64` and `x86_64`) for all four lambdas and the CLI on native-arch CI runners — see [development.md](development.md#release-process).
@@ -65,11 +65,11 @@ The release pipeline builds both musl arches (`aarch64` and `x86_64`) for all fo
 The release pipeline also publishes minimal container images (one per module) to GHCR and Docker Hub. Because Rust's `lambda_runtime` crate speaks the Lambda Runtime API directly, the images use `gcr.io/distroless/static-debian13` (~2 MB) rather than the ~40 MB `public.ecr.aws/lambda/provided:al2023` base — a static musl `bootstrap` runs on distroless/static (which ships CA certs for S3/SSM TLS; the Runtime API endpoint is localhost HTTP). Final images are typically <10 MB: base + one stripped static binary.
 
 ```sh
-# multi-arch manifest; Lambda pulls the arch matching the function
+# multi-arch manifest; Lambda needs a single-arch copy in ECR, see below
 docker pull ghcr.io/boogy/cloudtrail-rs:lambda-s3-latest
 ```
 
-Images are published for `lambda-s3`, `lambda-sns`, `lambda-sqs`, and `lambda-eventbridge`. Tags: `<module>-<version>` (immutable) and `<module>-latest` (moved only on non-prerelease tags). The CLI ships as a `tar.gz` archive on the GitHub Release and via the Homebrew cask, not as an image.
+Images are published for `lambda-s3`, `lambda-sns`, `lambda-sqs`, and `lambda-eventbridge`. Tags: `<module>-<version>` (immutable) and `<module>-latest` (moved only by the highest non-prerelease version). The CLI ships as a `tar.gz` archive on the GitHub Release and via the Homebrew cask, not as an image.
 
 ## Deploying a container image to Lambda
 
@@ -77,15 +77,33 @@ Images are published for `lambda-s3`, `lambda-sns`, `lambda-sqs`, and `lambda-ev
 flowchart LR
     TAG["make tag on merged main<br/>git push origin v1.2.3"] --> GR["Release workflow (CI)"]
     GR --> IMG["multi-arch image<br/>ghcr.io/boogy/cloudtrail-rs:lambda-s3-1.2.3"]
-    IMG --> FN["Lambda function<br/>PackageType: Image<br/>arch: arm64 | x86_64"]
-    FN -.pulls matching arch.-> IMG
+    IMG -->|"copy one arch"| ECR["your private ECR repo<br/>(function's region)"]
+    ECR --> FN["Lambda function<br/>PackageType: Image<br/>arch: arm64 | x86_64"]
 ```
 
-Create the function with `--package-type Image` and point `--code ImageUri=…@<digest>` at the module image; the multi-arch manifest lets Lambda pull the arch matching the function's `--architectures`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET`) on the function. Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
+Lambda runs images only from Amazon ECR in the function's region, and [does not support multi-architecture images](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html). Verify the signature, then copy the one architecture the function uses:
+
+```sh
+TAG=ghcr.io/boogy/cloudtrail-rs:lambda-s3-1.2.3
+# Resolve the tag once, so the image verified is the image pulled.
+SRC="${TAG%:*}@$(docker buildx imagetools inspect "$TAG" --format '{{.Manifest.Digest}}')"
+ECR=ACCOUNT.dkr.ecr.REGION.amazonaws.com/cloudtrail-rs:lambda-s3-1.2.3-arm64
+
+cosign verify "$SRC" \
+  --certificate-identity https://github.com/boogy/cloudtrail-rs/.github/workflows/release.yml@refs/tags/v1.2.3 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker pull --platform linux/arm64 "$SRC"
+docker tag "$SRC" "$ECR"
+docker push --platform linux/arm64 "$ECR"   # prints the digest
+```
+
+Images up to and including 0.6.3 cannot start: `/bootstrap` lacks the executable bit.
+
+Create the function with `--package-type Image`, the matching `--architectures`, and `--code ImageUri=` set to the ECR repository `@<digest>`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET` and `CT_RULES_URI`) on the function. In production also set `CT_SOURCE_BUCKETS` and the three `CT_*_EXPECTED_BUCKET_OWNER` variables: the allowlist refuses events naming any other bucket, and `ExpectedBucketOwner` makes S3 reject a request to a bucket another account owns (bucket-name squatting, a deleted-and-recreated bucket). Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
 
 ## Required IAM actions
 
-Every binary needs these three, regardless of topology (confirmed against the SDK calls the adapters actually make in `crates/aws/src/*.rs`):
+Every binary needs these three, regardless of topology:
 
 **Source bucket (read):**
 
@@ -97,20 +115,32 @@ Every binary needs these three, regardless of topology (confirmed against the SD
 }
 ```
 
+```json
+{
+  "Effect": "Allow",
+  "Action": "s3:ListBucket",
+  "Resource": "arn:aws:s3:::SOURCE_BUCKET"
+}
+```
+
+Without `s3:ListBucket`, S3 answers a missing object with 403 instead of 404, so `behavior.on_missing_object: skip` never applies and the event is retried until the DLQ.
+
 **Destination bucket (write, including stream-mode multipart):**
 
 ```json
 {
   "Effect": "Allow",
-  "Action": ["s3:PutObject", "s3:CreateMultipartUpload", "s3:UploadPart", "s3:CompleteMultipartUpload", "s3:AbortMultipartUpload"],
+  "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
   "Resource": "arn:aws:s3:::DEST_BUCKET/*"
 }
 ```
 
+Add a lifecycle rule with `AbortIncompleteMultipartUpload` (for example, 1 day) to the destination bucket. A function that times out mid-upload cannot abort it, and S3 bills the orphaned parts until something does.
+
 **Rules/config source (read) — matches whichever scheme `CT_RULES_URI` uses:**
 
 ```json
-// ssm://path/to/param  (SsmConfigSource calls GetParameter for both fetch and version-check)
+// ssm:///path/to/param  (SsmConfigSource calls GetParameter for both fetch and version-check)
 {
   "Effect": "Allow",
   "Action": "ssm:GetParameter",
@@ -119,13 +149,21 @@ Every binary needs these three, regardless of topology (confirmed against the SD
 ```
 
 ```json
-// s3://bucket/key.yaml  (S3ConfigSource: HeadObject for the cheap ETag re-check, GetObject to fetch)
+// s3://bucket/key.yaml  (s3:GetObject also authorizes the HeadObject version check)
 {
   "Effect": "Allow",
-  "Action": ["s3:GetObject", "s3:HeadObject"],
+  "Action": "s3:GetObject",
   "Resource": "arn:aws:s3:::CONFIG_BUCKET/key.yaml"
 }
 ```
+
+**SSE-KMS buckets and `SecureString` parameters** — with a customer managed key, the role also needs, on that key:
+
+| Key protects                      | Actions                               |
+| --------------------------------- | ------------------------------------- |
+| Source or rules bucket            | `kms:Decrypt`                         |
+| Destination bucket                | `kms:GenerateDataKey`, `kms:Decrypt` (multipart uploads need both) |
+| Rules parameter (`SecureString`)  | `kms:Decrypt`                         |
 
 `file://` needs no IAM grant — it is a local path, used by the CLI and tests, never by a deployed Lambda.
 
@@ -141,7 +179,7 @@ Every binary needs these three, regardless of topology (confirmed against the SD
 
 Standard Lambda basic-execution logging (`logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`) is also required for EMF metrics to reach CloudWatch, as with any Lambda function.
 
-The CLI's `filter`/`validate` S3 and SSM paths need the same read/write actions above, scoped to whatever bucket/prefix or parameter you point it at, under whatever credentials are active in your environment.
+The CLI's `filter`/`validate` S3 and SSM paths need the same actions above (an `s3://` batch `source` always needs `s3:ListBucket`), scoped to whatever bucket/prefix or parameter you point it at, under whatever credentials are active in your environment.
 
 ## Which build is running
 
@@ -172,21 +210,22 @@ If you cannot enable `ReportBatchItemFailures` on the mapping for some reason, s
 
 `processing.max_object_bytes` bounds what **buffer mode** will hold in memory — both halves of it. The source object is read through a cap, so the fetch itself stops one byte past the limit instead of materializing an arbitrarily large object, and the decompressed body is capped again on the way out of the decoder. Whichever side reaches the limit first fails with `ObjectTooLarge`. (Capping the compressed read rejects nothing that would otherwise have survived: gzip output is never meaningfully larger than its input, so an object whose compressed size already exceeds the cap cannot decompress to under it.)
 
-Stream mode has no equivalent cap, and that is deliberate: it decompresses, filters and uploads in bounded-memory chunks, so there is no size at which it needs to refuse. The fail-open passthrough (`on_config_error: open` with no cached ruleset) and the unrecognized-object copy stream source to destination for the same reason — neither ever holds a whole object. The consequence is that `max_object_bytes` does not put a ceiling on what the pipeline will attempt:
+Stream mode has no equivalent cap, and that is deliberate: it decompresses, filters and uploads in chunks, holding a few records at a time, so there is no object size at which it needs to refuse. A single record is held whole, though, so one multi-gigabyte record can exhaust the function's memory. CloudTrail does not write such records; `source.allowed_buckets` and a write-restricted source bucket keep others out. The fail-open passthrough (`on_config_error: open` with no cached ruleset) and the unrecognized-object copy stream source to destination for the same reason — neither ever holds a whole object. The consequence is that `max_object_bytes` does not put a ceiling on what the pipeline will attempt:
 
 - **`mode: auto`** (the default) — an object that blows the cap in buffer mode is **retried through stream mode**, which succeeds. The cap is a mode-selection backstop, not a rejection: it catches the highly-compressible object whose compressed size sat below `stream_threshold_bytes` and routed it to buffer mode by mistake — or the object that arrived with no size at all, which `auto` routes to buffer mode on purpose (a missing size must never pick the unbounded path). Nothing is rejected for being large.
-- **`mode: buffer`** — the cap is a real rejection. An object over it fails with `ObjectTooLarge` on every redelivery: a poison pill, not a skip.
+- **`mode: buffer`** — the same retry applies.
+- **`behavior.on_object_too_large: error`** — turns the retry off. An object over the cap in buffer mode then fails with `ObjectTooLarge` on every redelivery: a poison pill, not a skip. An object that `auto` sends straight to stream mode is still not capped.
 - **`mode: stream`** — the cap is not consulted at all.
 
 So the operational limit on object size is not this setting, it is the **function timeout**: an object too large to finish within it times out, and times out again on every retry. Memory is not the binding constraint in stream mode; wall-clock is.
 
-Where that residual risk concentrates is the **S3 → Lambda direct** topology. The other three have durable redelivery in front of them (SQS keeps the message and its redrive policy moves it to a DLQ; SNS and EventBridge each have their own failure destinations). A direct S3 notification is an **asynchronous invocation**: Lambda retries it twice and then **discards the event** unless the function has an on-failure destination or a dead-letter queue configured. A timing-out object on that topology is therefore dropped with nothing left naming it.
+That residual risk concentrates in the three **asynchronously invoked** topologies: `lambda-s3`, `lambda-sns` and `lambda-eventbridge`. Lambda retries a failed asynchronous invocation twice and then **discards the event** unless the function has an on-failure destination or a dead-letter queue. A DLQ on the SNS subscription or the EventBridge rule covers failures to *deliver* to Lambda, not failures of the function. Only SQS keeps the message until its redrive policy moves it to a DLQ.
 
-If you run `lambda-s3`:
+If you run `lambda-s3`, `lambda-sns` or `lambda-eventbridge`:
 
 1. Configure an **on-failure destination** (or DLQ) on the function's async invocation config. This is the piece that makes a repeated failure recoverable instead of silent — it matters for every hard failure, not just oversized objects.
 2. Size the **timeout** against your largest expected object, not your median one, and alarm on Lambda `Duration` approaching it.
-3. Leave `mode: auto`. Explicit `mode: buffer` converts "large object" from a mode switch into a permanent failure.
+3. Leave `on_object_too_large: stream`. `error` converts "large object" from a mode switch into a permanent failure.
 
 ## Rollout guidance
 

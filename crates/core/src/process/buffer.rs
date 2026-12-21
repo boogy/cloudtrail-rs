@@ -149,9 +149,14 @@ pub fn buffer_run(
 
     let mut tally = RecordTally::default();
 
-    let records = match serde_json::from_slice::<Envelope>(&decompressed) {
-        Ok(envelope) => envelope.records,
-        Err(_) => {
+    // A derived struct also deserializes from a JSON array; stream mode does not.
+    let is_object = decompressed.trim_ascii_start().first() == Some(&b'{');
+    let envelope = is_object
+        .then(|| serde_json::from_slice::<Envelope>(&decompressed).ok())
+        .flatten();
+    let records = match envelope {
+        Some(envelope) => envelope.records,
+        None => {
             // Distinguish "not valid JSON at all" (an `Err`, retried via DLQ)
             // from "valid JSON, just not the envelope" (`Unrecognized`, where
             // the caller's policy applies).

@@ -31,7 +31,7 @@ flowchart LR
 | 🌊 **Streaming or buffered**  | Constant-memory streaming with S3 multipart for large objects, in-memory buffering for small ones, `auto` by size.                                                                                                      |
 | 🔎 **Indexed rules**          | Rules are indexed by `eventSource` and `eventName` literals, so a record only checks the rules that could apply to it — per-record cost stays low even with a large ruleset.                                            |
 | 📊 **Alarmable metrics**      | Every invocation emits a snapshot, success or failure, with two reconciliation identities (`RecordsIn == RecordsKept + RecordsDropped`, `sum(RuleDrops) == RecordsDropped`) so a silent drop cannot stay silent.        |
-| 🔒 **Minimal, signed images** | Distroless static images (<10 MB), cosign-signed, with build-provenance attestation.                                                                                                                                    |
+| 🔒 **Minimal, signed images** | Distroless static images (<10 MB), cosign-signed. Release archives carry build-provenance attestations.                                                                                                                                  |
 
 ## How it works
 
@@ -97,16 +97,16 @@ brew install boogy/tap/cloudtrail-rs
 Or build from source:
 
 ```sh
-cargo build --release -p cloudtrail-rs
+cargo build --profile dist -p cloudtrail-rs
 mkdir -p in out && cp your-cloudtrail-*.json.gz in/
-./target/release/cloudtrail-rs filter in/ out/ --rules examples/rules.example.yaml
+./target/dist/cloudtrail-rs filter in/ out/ --rules examples/rules.example.yaml
 ```
 
 Validate a ruleset (and see which rules aren't index-optimized), or dry-run a rule against a real sample:
 
 ```sh
-./target/release/cloudtrail-rs validate examples/rules.example.yaml
-./target/release/cloudtrail-rs test examples/rules.example.yaml sample.json.gz
+./target/dist/cloudtrail-rs validate examples/rules.example.yaml
+./target/dist/cloudtrail-rs test examples/rules.example.yaml sample.json.gz
 ```
 
 See the [CLI reference](docs/cli.md) for `validate` / `validate-settings` / `test` / `filter`. `validate-settings` runs a settings document through the same checks the Lambdas run at cold start, so a value that would panic mid-invocation is caught before it ships.
@@ -126,7 +126,7 @@ Details, IAM policies, and rollout guidance live in [Deployment](docs/deployment
 
 ## Container images
 
-Minimal distroless images are published to **GHCR** and **Docker Hub** for each module (`lambda-s3`, `lambda-sns`, `lambda-sqs`, `lambda-eventbridge`, `cli`), as multi-arch manifests (`arm64` + `amd64`), tagged `<module>-<version>` (immutable) and `<module>-latest`:
+Minimal distroless images are published to **GHCR** and **Docker Hub** for each module (`lambda-s3`, `lambda-sns`, `lambda-sqs`, `lambda-eventbridge`), as multi-arch manifests (`arm64` + `amd64`), tagged `<module>-<version>` (immutable) and `<module>-latest`:
 
 ```sh
 docker pull ghcr.io/boogy/cloudtrail-rs:lambda-s3-latest

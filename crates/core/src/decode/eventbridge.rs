@@ -27,6 +27,7 @@ impl Default for EventBridgeDecoder {
 
 #[derive(Debug, Deserialize)]
 struct EventBridgeEvent {
+    source: String,
     #[serde(rename = "detail-type")]
     detail_type: String,
     detail: Detail,
@@ -52,11 +53,20 @@ struct ObjectDetail {
 }
 
 const OBJECT_CREATED: &str = "Object Created";
+/// `PutEvents` refuses `aws.*` sources, so this proves the event came from S3.
+const S3_SOURCE: &str = "aws.s3";
 
 impl EventDecoder for EventBridgeDecoder {
     fn decode(&self, payload: &[u8]) -> Result<Vec<SourceItem>, DecodeError> {
         let event: EventBridgeEvent = serde_json::from_slice(payload)
             .map_err(|e| DecodeError::InvalidPayload(e.to_string()))?;
+
+        if event.source != S3_SOURCE {
+            return Err(DecodeError::InvalidPayload(format!(
+                "unexpected event source {:?}: expected {S3_SOURCE:?}",
+                event.source
+            )));
+        }
 
         if event.detail_type != OBJECT_CREATED {
             return Ok(Vec::new());
@@ -160,6 +170,15 @@ mod tests {
         let decoder = EventBridgeDecoder::new();
         let items = decoder.decode(OBJECT_ANNOTATION_CREATED).unwrap();
         assert!(items.is_empty());
+    }
+
+    #[test]
+    fn a_non_s3_source_is_a_decode_error() {
+        let forged = String::from_utf8(OBJECT_CREATED_EVENT.to_vec())
+            .unwrap()
+            .replace("\"aws.s3\"", "\"custom.forger\"");
+        assert!(forged.contains("custom.forger"));
+        assert!(EventBridgeDecoder::new().decode(forged.as_bytes()).is_err());
     }
 
     #[test]

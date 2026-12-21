@@ -30,14 +30,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           components: rustfmt, clippy
       - name: cargo fmt --check
         run: cargo fmt --all --check
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       # The one-decoder-per-binary invariant (root CLAUDE.md): each Lambda
       # artifact must compile in exactly one EventDecoder, with no dead
       # decoder code. Cheap — `cargo tree` resolves the graph, builds nothing.
@@ -67,11 +67,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-llvm-cov
       - name: Start MiniStack
@@ -88,9 +88,9 @@ jobs:
           docker compose -f docker-compose.test.yml logs
           exit 1
       - name: Unit tests (coverage, no report)
-        run: cargo llvm-cov --no-report --workspace --all-features
+        run: cargo llvm-cov --locked --no-report --workspace --all-features
       - name: MiniStack integration tests (coverage, no report)
-        run: cargo llvm-cov --no-report --workspace --all-features -- --ignored
+        run: cargo llvm-cov --locked --no-report --workspace --all-features -- --ignored
       - name: Merge coverage report
         run: cargo llvm-cov report --summary-only --ignore-filename-regex '/testkit/' | tee coverage.txt
       - name: Stop MiniStack
@@ -123,7 +123,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           target: ${{ matrix.target }}
@@ -139,7 +139,7 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --workspace --release --exclude cloudtrail-rs-testkit --target ${{ matrix.target }}
+        run: cargo build --locked --workspace --release --exclude cloudtrail-rs-testkit --target ${{ matrix.target }}
 
   # Split by what the check depends on, because a blanket job-level
   # `continue-on-error: true` made ALL of this advisory — including the
@@ -162,12 +162,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           cache: false
       - name: Install cargo-audit and cargo-deny
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-audit,cargo-deny
       # Blocking. Enforces the aws-lc-rs/aws-lc-sys/openssl-sys bans, the

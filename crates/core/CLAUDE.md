@@ -8,7 +8,7 @@ The hexagonal core: all filtering logic, **zero AWS dependencies**. `#![forbid(u
 
 - `EventDecoder` — trigger payload → S3 object references (one impl per `decode-*` feature).
 - `ObjectStore` — get/put CloudTrail objects.
-- `ConfigSource` — load rules/settings from a URI.
+- `ConfigSource` — load rules from a URI (settings are `file://` only, read by `Settings::load`).
 - `MetricsSink` — emit metrics (EMF or noop).
 
 Adapters live in `crates/aws`. If you reach for an AWS type here, it belongs in `aws` behind a port instead.

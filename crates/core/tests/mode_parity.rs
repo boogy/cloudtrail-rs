@@ -96,6 +96,19 @@ async fn object_without_a_records_key_is_unrecognized() {
 }
 
 #[tokio::test]
+async fn a_top_level_array_is_unrecognized() {
+    for body in [r#"[[{"eventName":"A"}]]"#, "[[]]", "[]", " \n[[]]"] {
+        assert_parity(
+            body,
+            &gzip(body.as_bytes()),
+            &no_op_engine(),
+            Verdict::Unrecognized,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn records_that_is_not_an_array_is_unrecognized() {
     assert_parity(
         "Records is an object, not an array",

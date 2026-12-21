@@ -46,6 +46,7 @@ fn settings() -> Settings {
         destination: Destination {
             bucket: "dest-bucket".to_string(),
             key_prefix: String::new(),
+            expected_bucket_owner: None,
         },
         processing: Processing::default(),
         behavior: Behavior::default(),

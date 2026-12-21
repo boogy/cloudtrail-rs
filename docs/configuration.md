@@ -14,10 +14,10 @@ Every runtime knob has a default, an optional settings-file field, and (almost a
 
 `SETTINGS_URI` is read at process start to locate an optional settings document:
 
-- `file://…` — resolved by `core` directly (no AWS link needed).
-- `s3://…` / `ssm://…` — resolved by the composition root, which links `cloudtrail-rs-aws`.
+- `file://…` is the only supported scheme. In a Lambda, ship the file in the deployment package or a layer (`file:///opt/settings.yaml`).
+- Any other scheme, `s3://` and `ssm://` included, fails the cold start. (`rules.uri` does accept them.)
 
-An **env-only deployment — no `SETTINGS_URI` at all — is valid**: every field below has a default and/or a `CT_*` override. Only `CT_DEST_BUCKET` (`destination.bucket`) is mandatory, here or in the file.
+An **env-only deployment — no `SETTINGS_URI` at all — is valid**: every field below has a default and/or a `CT_*` override. Only `CT_DEST_BUCKET` (`destination.bucket`) and `CT_RULES_URI` (`rules.uri`) are mandatory, here or in the file.
 
 ## Precedence
 
@@ -32,6 +32,8 @@ flowchart LR
 
 For any given field: start from the built-in default, override with the settings file if present, then override with the `CT_*` env var if present. The right-most source that sets a value wins, so an env var overrides the file, and the file overrides the default.
 
+A `CT_*` variable that no setting reads (a typo) is ignored, with a warning in the Lambda log at cold start and from the CLI (`validate-settings`, `filter --settings`). The Lambda also logs its effective controls at cold start, at `info` level: the bucket allowlist, the three expected owners, `on_config_error` and `dry_run`.
+
 ## The settings file
 
 `SETTINGS_URI` points at a YAML document shaped like [`examples/settings.example.yaml`](../examples/settings.example.yaml):
@@ -41,9 +43,12 @@ version: 1 # integer schema marker — must equal 1 (see note below)
 source:
   include_key_regex: "\\.json\\.gz$"
   exclude_key_regex: "(/CloudTrail-Digest/|/CloudTrail-Insight/|/$)"
+  allowed_buckets: [] # [] => any bucket; set to your trail bucket(s)
+  expected_bucket_owner: null # 12-digit account id; S3 rejects reads from a bucket another account owns
 destination:
-  bucket: ct-siem-sync # required (or CT_DEST_BUCKET)
+  bucket: YOUR-DESTINATION-BUCKET # required (or CT_DEST_BUCKET)
   key_prefix: "" # "" => key identical to source
+  expected_bucket_owner: null # 12-digit account id
 processing:
   mode: auto # auto | buffer | stream
   stream_threshold_bytes: 8388608
@@ -63,8 +68,9 @@ behavior:
 sqs:
   body_format: auto # auto | s3 | sns — set explicitly to skip the sniff
 rules:
-  uri: s3://sec-config/cloudtrail/rules.yaml
+  uri: s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml # required (or CT_RULES_URI) — no default
   ttl_seconds: 300
+  expected_bucket_owner: null # 12-digit account id, s3:// rules only
 observability:
   metrics: emf # emf | none
   namespace: cloudtrail-rs
@@ -75,33 +81,37 @@ observability:
 
 ## Environment variable reference
 
-| Variable                      | Settings path                       | Meaning                                                                                                                                                                                                                                            | Default                                 |
-| ----------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `SETTINGS_URI`                | — (bootstrap only)                  | `file://`, `s3://`, or `ssm://` location of the optional settings YAML document.                                                                                                                                                                   | none (env-only deployment)              |
-| `CT_DEST_BUCKET`              | `destination.bucket`                | Destination bucket for filtered output. **Required** (here or in the file).                                                                                                                                                                        | —                                       |
-| `CT_KEY_PREFIX`               | `destination.key_prefix`            | Prefix prepended to the source key for the destination key. `""` = identical key.                                                                                                                                                                  | `""`                                    |
-| `CT_SOURCE_INCLUDE_KEY_REGEX` | `source.include_key_regex`          | Source key must match this to be processed.                                                                                                                                                                                                        | `\.json\.gz$`                           |
-| `CT_SOURCE_EXCLUDE_KEY_REGEX` | `source.exclude_key_regex`          | Source key matching this is skipped (digests, Insights, folder markers).                                                                                                                                                                           | `(/CloudTrail-Digest/                   | /CloudTrail-Insight/ | /$)` |
-| `CT_PROCESSING_MODE`          | `processing.mode`                   | `auto` \| `buffer` \| `stream`.                                                                                                                                                                                                                    | `auto`                                  |
-| `CT_STREAM_THRESHOLD_BYTES`   | `processing.stream_threshold_bytes` | `auto` mode switches to streaming above this object size.                                                                                                                                                                                          | `8388608`                               |
-| `CT_MAX_OBJECT_BYTES`         | `processing.max_object_bytes`       | Buffer-mode-only memory guard: caps the fetch and the decompressed body.                                                                                                                                                                           | `134217728`                             |
-| `CT_MULTIPART_PART_BYTES`     | `processing.multipart_part_bytes`   | Stream-mode S3 multipart part size.                                                                                                                                                                                                                | `8388608`                               |
-| `CT_GZIP_LEVEL`               | `processing.gzip_level`             | Output gzip compression level.                                                                                                                                                                                                                     | `6`                                     |
-| `CT_OBJECT_CONCURRENCY`       | `processing.object_concurrency`     | How many of a batch's objects are fetched, filtered and written concurrently. `1` is fully sequential. Does nothing unless one invocation carries several objects — see [Choosing an `object_concurrency`](#choosing-an-object_concurrency).       | `1`                                     |
-| `CT_GZIP_CHUNKS`              | `processing.gzip_chunks`            | Buffer mode only: how many independently-deflated gzip members the output is split into, compressed on that many threads. `1` emits a single member. See [Choosing a `gzip_chunks`](#choosing-a-gzip_chunks) — check your downstream reader first. | `1`                                     |
-| `CT_DRY_RUN`                  | `behavior.dry_run`                  | Evaluate and count what would be dropped, but write nothing to the destination.                                                                                                                                                                    | `false`                                 |
-| `CT_ON_CONFIG_ERROR`          | `behavior.on_config_error`          | `open` \| `closed` when the rules doc has never loaded successfully.                                                                                                                                                                               | `open`                                  |
-| `CT_ON_MISSING_OBJECT`        | `behavior.on_missing_object`        | `error` \| `skip` when the source object is gone.                                                                                                                                                                                                  | `error`                                 |
-| `CT_ON_UNRECOGNIZED_OBJECT`   | `behavior.on_unrecognized_object`   | `copy` \| `skip` \| `error` for JSON with no `Records` array.                                                                                                                                                                                      | `copy`                                  |
-| `CT_ON_PARSE_ERROR`           | `behavior.on_parse_error`           | `copy` \| `error` for an object that will not parse at all. See [Fail-open: what happens to an object that will not parse](#fail-open-what-happens-to-an-object-that-will-not-parse).                                                              | `copy`                                  |
-| `CT_ON_OBJECT_TOO_LARGE`      | `behavior.on_object_too_large`      | `stream` \| `error` for an object whose body exceeds `processing.max_object_bytes`.                                                                                                                                                                | `stream`                                |
-| `CT_PARTIAL_BATCH_FAILURES`   | `behavior.partial_batch_failures`   | SQS only — `true` returns `batchItemFailures` for just the failed items; `false` fails the whole batch. See the [SQS warning](deployment.md#sqs-reportbatchitemfailures-is-not-optional).                                                          | `true`                                  |
-| `CT_SQS_BODY_FORMAT`          | `sqs.body_format`                   | `auto` \| `s3` \| `sns` — set explicitly to skip the SQS body-shape sniff. A body that does not match the format you declared fails the message (it is redelivered, then DLQ'd) rather than acking with zero objects.                              | `auto`                                  |
-| `CT_RULES_URI`                | `rules.uri`                         | `ssm://` \| `s3://` \| `file://` location of the exclusion-rules document.                                                                                                                                                                         | `s3://sec-config/cloudtrail/rules.yaml` |
-| `CT_RULES_TTL_SECONDS`        | `rules.ttl_seconds`                 | Cache TTL before revalidating the rules document.                                                                                                                                                                                                  | `300`                                   |
-| `CT_METRICS`                  | `observability.metrics`             | `emf` \| `none`.                                                                                                                                                                                                                                   | `emf`                                   |
-| `CT_METRICS_NAMESPACE`        | `observability.namespace`           | CloudWatch EMF namespace.                                                                                                                                                                                                                          | `cloudtrail-rs`                         |
-| `CT_LOG_LEVEL`                | `observability.log_level`           | Log verbosity.                                                                                                                                                                                                                                     | `info`                                  |
+| Variable                          | Settings path                       | Meaning                                                                                                                                                                                                                                            | Default                    |
+| --------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `SETTINGS_URI`                    | — (bootstrap only)                  | `file://` location of the optional settings YAML document.                                                                                                                                                                   | none (env-only deployment) |
+| `CT_DEST_BUCKET`                  | `destination.bucket`                | Destination bucket for filtered output. **Required** (here or in the file).                                                                                                                                                                        | —                          |
+| `CT_KEY_PREFIX`                   | `destination.key_prefix`            | Prefix prepended to the source key for the destination key. `""` = identical key.                                                                                                                                                                  | `""`                       |
+| `CT_SOURCE_INCLUDE_KEY_REGEX`     | `source.include_key_regex`          | Source key must match this to be processed.                                                                                                                                                                                                        | `\.json\.gz$`              |
+| `CT_SOURCE_EXCLUDE_KEY_REGEX`     | `source.exclude_key_regex`          | Source key matching this is skipped (digests, Insights, folder markers).                                                                                                                                                                           | `(/CloudTrail-Digest/\|/CloudTrail-Insight/\|/$)` |
+| `CT_PROCESSING_MODE`              | `processing.mode`                   | `auto` \| `buffer` \| `stream`.                                                                                                                                                                                                                    | `auto`                     |
+| `CT_STREAM_THRESHOLD_BYTES`       | `processing.stream_threshold_bytes` | `auto` mode switches to streaming above this object size.                                                                                                                                                                                          | `8388608`                  |
+| `CT_MAX_OBJECT_BYTES`             | `processing.max_object_bytes`       | Buffer-mode-only memory guard: caps the fetch and the decompressed body.                                                                                                                                                                           | `134217728`                |
+| `CT_MULTIPART_PART_BYTES`         | `processing.multipart_part_bytes`   | Stream-mode S3 multipart part size.                                                                                                                                                                                                                | `8388608`                  |
+| `CT_GZIP_LEVEL`                   | `processing.gzip_level`             | Output gzip compression level.                                                                                                                                                                                                                     | `6`                        |
+| `CT_OBJECT_CONCURRENCY`           | `processing.object_concurrency`     | How many of a batch's objects are fetched, filtered and written concurrently. `1` is fully sequential. Does nothing unless one invocation carries several objects — see [Choosing an `object_concurrency`](#choosing-an-object_concurrency).       | `1`                        |
+| `CT_GZIP_CHUNKS`                  | `processing.gzip_chunks`            | Buffer mode only: how many independently-deflated gzip members the output is split into, compressed on that many threads. `1` emits a single member. See [Choosing a `gzip_chunks`](#choosing-a-gzip_chunks) — check your downstream reader first. | `1`                        |
+| `CT_DRY_RUN`                      | `behavior.dry_run`                  | Evaluate and count what would be dropped, but write nothing to the destination.                                                                                                                                                                    | `false`                    |
+| `CT_ON_CONFIG_ERROR`              | `behavior.on_config_error`          | `open` \| `closed` when the rules doc has never loaded successfully.                                                                                                                                                                               | `open`                     |
+| `CT_ON_MISSING_OBJECT`            | `behavior.on_missing_object`        | `error` \| `skip` when the source object is gone.                                                                                                                                                                                                  | `error`                    |
+| `CT_ON_UNRECOGNIZED_OBJECT`       | `behavior.on_unrecognized_object`   | `copy` \| `skip` \| `error` for JSON with no `Records` array.                                                                                                                                                                                      | `copy`                     |
+| `CT_ON_PARSE_ERROR`               | `behavior.on_parse_error`           | `copy` \| `error` for an object that will not parse at all. See [Fail-open: what happens to an object that will not parse](#fail-open-what-happens-to-an-object-that-will-not-parse).                                                              | `copy`                     |
+| `CT_ON_OBJECT_TOO_LARGE`          | `behavior.on_object_too_large`      | `stream` \| `error` for an object whose body exceeds `processing.max_object_bytes`.                                                                                                                                                                | `stream`                   |
+| `CT_PARTIAL_BATCH_FAILURES`       | `behavior.partial_batch_failures`   | SQS only — `true` returns `batchItemFailures` for just the failed items; `false` fails the whole batch. See the [SQS warning](deployment.md#sqs-reportbatchitemfailures-is-not-optional).                                                          | `true`                     |
+| `CT_SQS_BODY_FORMAT`              | `sqs.body_format`                   | `auto` \| `s3` \| `sns` — set explicitly to skip the SQS body-shape sniff. A body that does not match the format you declared fails the message (it is redelivered, then DLQ'd) rather than acking with zero objects.                              | `auto`                     |
+| `CT_RULES_URI`                    | `rules.uri`                         | `ssm://` \| `s3://` \| `file://` location of the exclusion-rules document. **Required** (here or in the file). An `s3://` object over 4 MiB fails to load.                                                                                                                                     | —                          |
+| `CT_RULES_EXPECTED_BUCKET_OWNER`  | `rules.expected_bucket_owner`       | 12-digit account id sent as `ExpectedBucketOwner` on `s3://` rules reads; unused, and not logged as a control, for other schemes.                                                                                                                                                                          | none                       |
+| `CT_SOURCE_BUCKETS`               | `source.allowed_buckets`            | Comma-separated source bucket allowlist. An object from any other bucket fails without being read. Unset = any bucket; set but blank is an error.                                                                                                                             | empty                      |
+| `CT_SOURCE_EXPECTED_BUCKET_OWNER` | `source.expected_bucket_owner`      | 12-digit account id sent as `ExpectedBucketOwner` on every source read.                                                                                                                                                                            | none                       |
+| `CT_DEST_EXPECTED_BUCKET_OWNER`   | `destination.expected_bucket_owner` | 12-digit account id sent as `ExpectedBucketOwner` on every destination write.                                                                                                                                                                      | none                       |
+| `CT_RULES_TTL_SECONDS`            | `rules.ttl_seconds`                 | Cache TTL before revalidating the rules document.                                                                                                                                                                                                  | `300`                      |
+| `CT_METRICS`                      | `observability.metrics`             | `emf` \| `none`.                                                                                                                                                                                                                                   | `emf`                      |
+| `CT_METRICS_NAMESPACE`            | `observability.namespace`           | CloudWatch EMF namespace.                                                                                                                                                                                                                          | `cloudtrail-rs`            |
+| `CT_LOG_LEVEL`                    | `observability.log_level`           | `trace` \| `debug` \| `info` \| `warn` \| `error`. `debug`/`trace` apply to this project's code only; dependencies stay at `info`. `warn`/`error` also hide the startup version line.                                                                                                                                                                                                                                     | `info`                     |
 
 ### Behavior knobs worth understanding
 
@@ -130,6 +140,8 @@ The filter is fail-open by default at every level, because a SIEM missing a log 
 A **record** that fails to parse is never dropped, in either processing mode, and no setting can change that. It is copied into the output and counted in `ParseErrors`. This includes a record that is a well-formed JSON span but fails a full decode — a lone UTF-16 surrogate escape, say.
 
 An **object** that fails to parse is the case `on_parse_error` governs. Under the `copy` default the source bytes are written to the destination key unchanged, `ObjectsCopiedUnparsed` is incremented, and the object is not failed; under `error` the object fails, and on SQS the message is re-driven and eventually DLQ'd. `copy` means a corrupt or non-CloudTrail object reaches the SIEM as-is rather than being held in a DLQ nobody reads; `error` means it never reaches the SIEM but is never silently accepted either. Choose `error` only if you actively work the DLQ.
+
+A verbatim copy is always labelled `Content-Encoding: gzip`, even when the source bytes are not gzip; a reader that honours the header will fail on those.
 
 Three things `on_parse_error` deliberately does not cover, because none is a parse failure:
 
@@ -177,7 +189,7 @@ This measures filter-core CPU only and excludes S3 network I/O, which likely dom
 
 Anything above the object count is dead configuration: the extra slots never fill. **If you run the `eventbridge` binary, this setting can do nothing at all.** The setting that governs how many objects arrive together is the SQS event source's batch size, not this one.
 
-Where it does apply, it overlaps S3 round-trips — it does **not** add CPU parallelism, because every binary runs a `current_thread` Tokio runtime. So the win is bounded by the share of wall clock spent waiting on S3, and the floor is the serialized CPU cost of the whole batch. Measured on 16 objects of 4,000 records each, with a 30 ms simulated latency on every `get`:
+Where it does apply, it overlaps S3 round-trips — and, in buffer mode, filtering: each object is filtered on a blocking thread, so a function with more than one vCPU (above 1,769 MB) filters several at once. Below that, the win is bounded by the share of wall clock spent waiting on S3. The table below predates the blocking threads and shows the S3 overlap alone, with all CPU work serialized. Measured on 16 objects of 4,000 records each, with a 30 ms simulated latency on every `get`:
 
 | `object_concurrency` | wall clock | vs. `1` |
 | -------------------- | ---------- | ------- |
@@ -231,6 +243,8 @@ Each member after the first starts with an empty back-reference window, which is
 | --------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `processing.gzip_level`           | `0`–`9`                                | `flate2`'s `rust_backend` panics on any level above 9 (`9` = best compression), on the first object processed — not at startup.                                                                                                                                        |
 | `source.include_key_regex`        | must compile                           | An uncompilable pattern otherwise panics inside `Pipeline::new` at cold start (a crash loop), not at settings load.                                                                                                                                                    |
+| `rules.uri`                       | `ssm://`, `s3://bucket/key` or `file://` | Any other value fails every cold start, as do a name, path, bucket or key padded with whitespace and an SSM path without its leading `/` (write `ssm:///ct/rules`). A bare path is not accepted here, only by the CLI's `--rules`. |
+| `source.allowed_buckets`          | no blank or space-padded entry | Such an entry matches no bucket, so every object would fail. |
 | `source.exclude_key_regex`        | must compile                           | Same as above.                                                                                                                                                                                                                                                         |
 | `processing.max_object_bytes`     | `>= processing.stream_threshold_bytes` | `stream_threshold_bytes` is a **compressed**-size estimate that picks buffer vs. stream mode; `max_object_bytes` is buffer mode's memory cap, applied to the compressed fetch **and** the decompressed body. If it's smaller, buffer-mode objects always blow the cap. |
 | `processing.multipart_part_bytes` | `>= 5 * 1024 * 1024` (S3's minimum)    | A smaller part size fails `CompleteMultipartUpload` with `EntityTooSmall` mid-object, after bytes are already uploaded.                                                                                                                                                |
@@ -248,9 +262,9 @@ cloudtrail-rs validate-settings examples/settings.example.yaml
 #   processing.stream_threshold_bytes: 8388608
 #   processing.max_object_bytes:       134217728
 #   processing.multipart_part_bytes:   8388608
-#   processing.gzip_level:             6
-#   destination.bucket:                ct-siem-sync
-#   rules.uri:                         s3://sec-config/cloudtrail/rules.yaml
+#   ...
+#   destination.bucket:                YOUR-DESTINATION-BUCKET
+#   rules.uri:                         s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml
 echo $?   # 0
 ```
 
