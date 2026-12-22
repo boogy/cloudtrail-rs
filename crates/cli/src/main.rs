@@ -1299,7 +1299,7 @@ async fn cmd_filter(
 }
 
 /// Loads `path` (or built-in defaults) and runs it through `Settings::from_parts`
-/// with `std::env::var` as the override source — the identical path
+/// with the process environment as the override source — the identical path
 /// `Settings::load()` takes in production, never a CLI-side reimplementation.
 fn load_and_validate_settings(path: Option<&Path>) -> anyhow::Result<Settings> {
     let bytes = match path {
@@ -1313,9 +1313,7 @@ fn load_and_validate_settings(path: Option<&Path>) -> anyhow::Result<Settings> {
             "warning: {name} is not a known setting and is ignored"
         );
     }
-    Ok(Settings::from_parts(bytes.as_deref(), &|key| {
-        std::env::var(key).ok()
-    })?)
+    Ok(Settings::from_process_env(bytes.as_deref())?)
 }
 
 fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
@@ -1366,8 +1364,28 @@ fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         settings.behavior.on_object_too_large
     );
     report!(
+        "  behavior.on_missing_object:        {:?}",
+        settings.behavior.on_missing_object
+    );
+    report!(
+        "  behavior.on_unrecognized_object:   {:?}",
+        settings.behavior.on_unrecognized_object
+    );
+    report!(
+        "  behavior.partial_batch_failures:   {}",
+        settings.behavior.partial_batch_failures
+    );
+    report!(
+        "  sqs.body_format:                   {:?}",
+        settings.sqs.body_format
+    );
+    report!(
         "  destination.bucket:                {}",
         settings.destination.bucket
+    );
+    report!(
+        "  destination.key_prefix:            {:?}",
+        settings.destination.key_prefix
     );
     report!(
         "  rules.uri:                         {}",
@@ -1376,6 +1394,14 @@ fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
     report!(
         "  source.allowed_buckets:            {}",
         settings.source.allowed_buckets.join(", ")
+    );
+    report!(
+        "  source.include_key_regex:          {}",
+        settings.source.include_key_regex
+    );
+    report!(
+        "  source.exclude_key_regex:          {}",
+        settings.source.exclude_key_regex
     );
     let owner = |o: &Option<String>| o.clone().unwrap_or_else(|| "not checked".to_string());
     report!(

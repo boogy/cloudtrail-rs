@@ -423,6 +423,55 @@ fn validate_settings_shows_the_rules_owner_unused_for_non_s3_rules() {
 }
 
 #[test]
+fn validate_settings_shows_what_decides_which_objects_are_processed() {
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate-settings")
+        .env("CT_DEST_BUCKET", "b")
+        .env("CT_SOURCE_BUCKETS", "trail-bucket")
+        .env("CT_RULES_URI", "file:///unused.yaml")
+        .env("CT_SOURCE_INCLUDE_KEY_REGEX", r"\.log\.gz$")
+        .env("CT_SOURCE_EXCLUDE_KEY_REGEX", "/skip/")
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+
+    for line in [
+        r"  source.include_key_regex:          \.log\.gz$",
+        "  source.exclude_key_regex:          /skip/",
+        "  destination.key_prefix:            \"\"",
+        "  behavior.on_missing_object:        Error",
+        "  behavior.on_unrecognized_object:   Copy",
+        "  behavior.partial_batch_failures:   true",
+        "  sqs.body_format:                   Auto",
+    ] {
+        assert!(stdout.lines().any(|l| l == line), "{line:?} in {stdout}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_settings_rejects_a_ct_value_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate-settings")
+        .env("CT_DEST_BUCKET", "b")
+        .env("CT_SOURCE_BUCKETS", "trail-bucket")
+        .env("CT_RULES_URI", "file:///unused.yaml")
+        .env("CT_DRY_RUN", std::ffi::OsStr::from_bytes(b"true\xff"))
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+
+    assert!(
+        stderr.contains("CT_DRY_RUN is not valid UTF-8"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn validate_settings_warns_about_an_unknown_ct_variable() {
     let assert = Command::cargo_bin("cloudtrail-rs")
         .unwrap()

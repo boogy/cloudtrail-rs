@@ -63,9 +63,16 @@ cloudtrail-rs validate-settings examples/settings.example.yaml
 #   behavior.on_config_error:          Open
 #   behavior.on_parse_error:           Copy
 #   behavior.on_object_too_large:      Stream
+#   behavior.on_missing_object:        Error
+#   behavior.on_unrecognized_object:   Copy
+#   behavior.partial_batch_failures:   true
+#   sqs.body_format:                   Auto
 #   destination.bucket:                YOUR-DESTINATION-BUCKET
+#   destination.key_prefix:            ""
 #   rules.uri:                         s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml
 #   source.allowed_buckets:            YOUR-CLOUDTRAIL-BUCKET
+#   source.include_key_regex:          \.json\.gz$
+#   source.exclude_key_regex:          (/CloudTrail-Digest/|/CloudTrail-Insight/|/$)
 #   source.expected_bucket_owner:      not checked
 #   destination.expected_bucket_owner: not checked
 #   rules.expected_bucket_owner:       not checked
