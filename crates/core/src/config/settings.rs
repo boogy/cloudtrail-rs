@@ -331,7 +331,7 @@ impl KeyFilter {
     pub fn compile(source: &Source) -> Result<Self, ConfigError> {
         Ok(Self {
             include: compile_key_regex(&source.include_key_regex, "source.include_key_regex")?,
-            exclude: compile_key_regex(&source.exclude_key_regex, "source.exclude_key_regex")?,
+            exclude: compile_exclude_key_regex(&source.exclude_key_regex)?,
         })
     }
 
@@ -340,6 +340,20 @@ impl KeyFilter {
     pub fn allows(&self, key: &str) -> bool {
         self.include.is_match(key) && !self.exclude.is_match(key)
     }
+}
+
+/// Rejects a pattern that excludes every key: nothing would be delivered, and
+/// every event would still be acknowledged.
+fn compile_exclude_key_regex(pattern: &str) -> Result<Regex, ConfigError> {
+    const UNLIKELY_KEYS: [&str; 2] = ["\u{1}\u{1}\u{1}\u{1}", "\u{1}/\u{1}/\u{1}\u{1}"];
+    let regex = compile_key_regex(pattern, "source.exclude_key_regex")?;
+    if UNLIKELY_KEYS.iter().all(|key| regex.is_match(key)) {
+        return Err(ConfigError::Parse(format!(
+            "source.exclude_key_regex {pattern:?} matches every key, so no object would be \
+             processed; to exclude nothing, use \"^$\""
+        )));
+    }
+    Ok(regex)
 }
 
 fn compile_key_regex(pattern: &str, field: &str) -> Result<Regex, ConfigError> {
@@ -1346,6 +1360,46 @@ mod tests {
             err.to_string().contains("include_key_regex"),
             "error must name include_key_regex, got: {err}"
         );
+    }
+
+    fn key_filter(exclude: &str) -> Result<KeyFilter, ConfigError> {
+        KeyFilter::compile(&Source {
+            exclude_key_regex: exclude.to_owned(),
+            ..Source::default()
+        })
+    }
+
+    #[test]
+    fn rejects_an_exclude_key_regex_that_matches_every_key() {
+        for pattern in ["", ".*", ".+", "^", "$", "/CloudTrail-Digest/|"] {
+            let err = key_filter(pattern).err();
+            assert!(
+                err.is_some_and(|e| e.to_string().contains("exclude_key_regex")),
+                "{pattern:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_an_exclude_key_regex_that_leaves_some_keys_in_scope() {
+        for pattern in [
+            &default_exclude_key_regex(),
+            "^$",
+            "/",
+            "^[^/]+$",
+            "us-east-1",
+        ] {
+            assert!(key_filter(pattern).is_ok(), "{pattern:?} must be accepted");
+        }
+        assert!(key_filter("^$").unwrap().allows("AWSLogs/x.json.gz"));
+    }
+
+    #[test]
+    fn an_empty_exclude_key_regex_fails_settings_validation() {
+        let yaml = b"version: 1\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: b\nsource:\n  allowed_buckets: [t]\n  exclude_key_regex: \"\"\n";
+        let err = Settings::from_parts(Some(yaml), &no_env)
+            .expect_err("an exclude pattern matching every key must be rejected");
+        assert!(err.to_string().contains("exclude_key_regex"), "got: {err}");
     }
 
     #[test]

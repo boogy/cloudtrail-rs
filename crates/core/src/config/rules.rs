@@ -334,11 +334,15 @@ impl RuleSet {
 }
 
 fn matches_anything(pattern: &str) -> bool {
-    const UNLIKELY_VALUE: &str = "\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}";
+    const UNLIKELY_VALUES: [&str; 3] = [
+        "\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}\u{1}",
+        "Zqxjzqxj",
+        "ZqxjzqxjZqxjzqxjZqxjzqxj",
+    ];
     RegexBuilder::new(pattern)
         .size_limit(REGEX_SIZE_LIMIT)
         .build()
-        .is_ok_and(|re| re.is_match(UNLIKELY_VALUE))
+        .is_ok_and(|re| UNLIKELY_VALUES.iter().any(|v| re.is_match(v)))
 }
 
 #[cfg(test)]
@@ -359,7 +363,7 @@ mod tests {
             ("EKS Nodegroup Launch Templates", 5),
             ("EKS Describe Operations", 4),
             ("Service Role STS Operations", 4),
-            ("IAM Session Renewals", 4),
+            ("IAM Session Renewals", 5),
             ("Lambda CloudWatch Logs", 5),
             ("DataDog Integration", 4),
             ("AWS Config Recorder", 5),
@@ -724,7 +728,12 @@ rules:
             ("Foo|", true),
             ("^$", false),
             ("^Describe.*$", false),
-            ("^[A-Za-z0-9]+$", false),
+            ("^[A-Za-z0-9]+$", true),
+            (r"\w+", true),
+            ("^[ -~]+$", true),
+            (".{9,}", true),
+            (r"^\d{12}$", false),
+            (r"^arn:aws:iam::\d{12}:role/.*$", false),
         ] {
             let yaml = format!(
                 "version: 2.0.0\nrules:\n  - name: R\n    matches:\n      - field: eventName\n        regex: '{pattern}'\n"

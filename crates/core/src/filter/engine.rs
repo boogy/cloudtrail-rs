@@ -469,7 +469,12 @@ rules:
         let record = json!({
             "eventName": "AssumeRole",
             "requestParameters": { "roleSessionName": "botocore-session-1690000000" },
-            "userIdentity": { "type": "AssumedRole" }
+            "userIdentity": {
+                "type": "AssumedRole",
+                "sessionContext": { "sessionIssuer": {
+                    "arn": "arn:aws:iam::123456789012:role/deploy-automation"
+                } }
+            }
         });
         assert!(!record.as_object().unwrap().contains_key("eventSource"));
         match engine.evaluate(&record) {
@@ -538,12 +543,18 @@ rules:
         ];
         let session_issuer_arns = [
             None,
+            Some("arn:aws:iam::123456789012:role/deploy-automation"),
+            Some("arn:aws:iam::123456789012:role/inventory-scanner"),
+            Some("arn:aws:iam::123456789012:role/api-handler-role"),
             Some(
                 "arn:aws:iam::123456789012:role/aws-service-role/\
                  eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
             ),
-            Some("arn:aws:iam::123456789012:role/service-role/datadog-integration"),
-            Some("arn:aws:iam::123456789012:role/AWSServiceRoleForAmazonEKS"),
+            Some("arn:aws:iam::123456789012:role/datadog-integration"),
+            Some(
+                "arn:aws:iam::123456789012:role/aws-service-role/\
+                 eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
+            ),
         ];
 
         let mut records = Vec::new();
@@ -576,7 +587,7 @@ rules:
                                             "sessionIssuer": {
                                                 "arn": arn,
                                                 "type": "Role",
-                                                "principalId": format!("AROAEXAMPLE{i}:aws-lambda-x"),
+                                                "principalId": format!("AROAEXAMPLE{i}"),
                                             }
                                         }),
                                     );

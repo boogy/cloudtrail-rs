@@ -111,13 +111,12 @@ pub const RECORDS: &[CorpusRecord] = &[
         name: "logs-put-log-events-from-lambda",
         event_source: "logs.amazonaws.com",
         event_name: "PutLogEvents",
-        notes: "Matches two example rules at once ('Lambda CloudWatch Logs' \
-                and 'VPC Flow Logs' share eventName) — proves a record is \
-                attributed to exactly ONE rule, the reconciliation identity \
-                sum(RuleDrops) == RecordsDropped.",
+        notes: "A candidate for two example rules ('Lambda CloudWatch Logs' \
+                and 'VPC Flow Logs' share eventName) that only the first \
+                matches, on its role ARN.",
         event_id: "2d9b6f83-5c07-4a21-8e4b-1f3a7d0c9e56",
         request_id: "f0e1d2c3-b4a5-4968-8778-695a4b3c2d1e",
-        json: r#"{"eventVersion":"1.09","userIdentity":{"type":"AssumedRole","principalId":"AROAEXAMPLEIDLAMBDA1:api-handler","arn":"arn:aws:sts::123456789012:assumed-role/api-handler-role/api-handler","accountId":"123456789012","accessKeyId":"ASIAEXAMPLEKEYLAMBD","sessionContext":{"sessionIssuer":{"type":"Role","principalId":"AROAEXAMPLEIDLAMBDA1:aws-lambda-api-handler","arn":"arn:aws:iam::123456789012:role/api-handler-role","accountId":"123456789012","userName":"api-handler-role"},"attributes":{"creationDate":"2026-07-29T09:12:00Z","mfaAuthenticated":"false"}}},"eventTime":"2026-07-29T09:17:45Z","eventSource":"logs.amazonaws.com","eventName":"PutLogEvents","awsRegion":"eu-west-1","sourceIPAddress":"192.0.2.99","userAgent":"aws-sdk-nodejs/2.1691.0 linux/v20.15.0 exec-env/AWS_Lambda_nodejs20.x","requestParameters":{"logGroupName":"/aws/lambda/api-handler","logStreamName":"2026/07/29/[$LATEST]a1b2c3d4e5f64758697a8b9c0d1e2f30","sequenceToken":"49590000000000000000000000000000000000000000000000000001"},"responseElements":{"nextSequenceToken":"49590000000000000000000000000000000000000000000000000002"},"requestID":"f0e1d2c3-b4a5-4968-8778-695a4b3c2d1e","eventID":"2d9b6f83-5c07-4a21-8e4b-1f3a7d0c9e56","readOnly":false,"eventType":"AwsApiCall","managementEvent":false,"recipientAccountId":"123456789012","eventCategory":"Data"}"#,
+        json: r#"{"eventVersion":"1.09","userIdentity":{"type":"AssumedRole","principalId":"AROAEXAMPLEIDLAMBDA1:api-handler","arn":"arn:aws:sts::123456789012:assumed-role/api-handler-role/api-handler","accountId":"123456789012","accessKeyId":"ASIAEXAMPLEKEYLAMBD","sessionContext":{"sessionIssuer":{"type":"Role","principalId":"AROAEXAMPLEIDLAMBDA1","arn":"arn:aws:iam::123456789012:role/api-handler-role","accountId":"123456789012","userName":"api-handler-role"},"attributes":{"creationDate":"2026-07-29T09:12:00Z","mfaAuthenticated":"false"}}},"eventTime":"2026-07-29T09:17:45Z","eventSource":"logs.amazonaws.com","eventName":"PutLogEvents","awsRegion":"eu-west-1","sourceIPAddress":"192.0.2.99","userAgent":"aws-sdk-nodejs/2.1691.0 linux/v20.15.0 exec-env/AWS_Lambda_nodejs20.x","requestParameters":{"logGroupName":"/aws/lambda/api-handler","logStreamName":"2026/07/29/[$LATEST]a1b2c3d4e5f64758697a8b9c0d1e2f30","sequenceToken":"49590000000000000000000000000000000000000000000000000001"},"responseElements":{"nextSequenceToken":"49590000000000000000000000000000000000000000000000000002"},"requestID":"f0e1d2c3-b4a5-4968-8778-695a4b3c2d1e","eventID":"2d9b6f83-5c07-4a21-8e4b-1f3a7d0c9e56","readOnly":false,"eventType":"AwsApiCall","managementEvent":false,"recipientAccountId":"123456789012","eventCategory":"Data"}"#,
     },
     CorpusRecord {
         name: "iam-create-user-security-relevant",

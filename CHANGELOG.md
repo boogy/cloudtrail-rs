@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **BREAKING: settings validation rejects a `source.exclude_key_regex` that matches every key** (empty, `.*`, `foo|`). It skipped every object while its events were acknowledged, so no log was delivered and `validate-settings` reported OK. An empty `CT_SOURCE_EXCLUDE_KEY_REGEX` is now an error too. To exclude nothing, use `^$`.
+- **The example rules and docs snippets no longer drop events on values the caller chooses.** Several matched on `userAgent`, `roleSessionName` or `type: AssumedRole` alone, so stolen role credentials could hide by copying a string. They now also need a role ARN or a resource. **If you copied rules from `examples/` or `docs/rules.md`, compare them again**, and replace the placeholder account and role names.
+- **Four example rules that could never match now do.** They looked for a session or service name in `sessionIssuer.principalId`, which holds only the role's ID.
+- **Buffer mode no longer allocates per record.** An object made of millions of tiny records took many times its decompressed size in memory. Memory now follows the decompressed size.
+- **`validate` warns about more match-anything regexes** (`\w+`, `^[A-Za-z0-9]+$`, `.{9,}`).
+- **Docs:** the list of permissions to restrict and alert on now covers what stops delivery without an error: triggers, concurrency, queues, topics, keys and the destination bucket.
+- **An ignored advisory that no longer applies fails `cargo deny`**, and the stale `h2` exception is removed.
 - **The example rules and the v2 snippets in the docs and README no longer drop security evidence.** Copied as they were, they dropped failed and root console sign-ins, denied `AssumeRole` calls, `PutConfigRule`, root activity, and in two snippets every KMS call. **If you copied rules from `examples/`, `docs/rules.md` or `README.md`, compare them with the new versions.** A failed `ConsoleLogin` has no `errorCode`, so `errorCode` + `absent: true` does not keep it.
 - **Stream mode limits the memory one value can take.** A multi-gigabyte record, key or nesting in a small compressed object could exhaust the Lambda's memory. An object with a record or key over 8 MiB, or over 64 Mi brackets in one value outside `Records`, now counts as unparsable, so `behavior.on_parse_error` applies.
 - **A self-trigger on SQS fails only its own message** when `partial_batch_failures` is on. One event for an object under `destination.key_prefix` in the source bucket failed the whole batch and could push healthy messages to the DLQ. Alarm on `ObjectsFailed`: Lambda `Errors` no longer moves for it on SQS.
