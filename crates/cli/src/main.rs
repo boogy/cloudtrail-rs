@@ -772,6 +772,15 @@ fn same_store_id(src: &Location, dst: &Location, key: &str) -> Option<OsString> 
     }
 }
 
+/// The existing local file `key` resolves to. Names that differ only in case share
+/// one on a case-insensitive filesystem.
+fn local_file_id(dst: &Location, key: &str) -> Option<PathBuf> {
+    match dst {
+        Location::Local(_) => std::fs::canonicalize(key).ok(),
+        Location::S3 { .. } => None,
+    }
+}
+
 /// Everything a `filter` run needs to process one object, so the single-file and
 /// batch paths share one implementation that mirrors `Pipeline`'s per-object
 /// policy rather than approximating it.
@@ -1178,6 +1187,7 @@ async fn cmd_filter(
     // A failing object must not abandon the objects after it: the run continues
     // and every failure is reported together at the end with a non-zero exit.
     let mut failures: Vec<(String, String)> = Vec::new();
+    let mut taken: HashSet<PathBuf> = HashSet::new();
 
     for obj in &objects {
         let dst_key = match &single_dst {
@@ -1195,7 +1205,22 @@ async fn cmd_filter(
         // An unsafe `rel` fails this object like any other error: never a silent
         // skip, never a stop, and it still drives the non-zero exit code.
         let outcome = match dst_key {
-            Ok(dst_key) => f.process(&obj.fetch, &dst_key, obj.size).await,
+            Ok(dst_key)
+                if local_file_id(&f.dst, &dst_key).is_some_and(|id| taken.contains(&id)) =>
+            {
+                Err(anyhow::anyhow!(
+                    "refusing to write {} over another object of this run: the destination \
+                     treats both names as the same file",
+                    f.dst.display(&dst_key)
+                ))
+            }
+            Ok(dst_key) => {
+                let outcome = f.process(&obj.fetch, &dst_key, obj.size).await;
+                if let Ok(ObjectOutcome::Written(_) | ObjectOutcome::Copied(..)) = &outcome {
+                    taken.extend(local_file_id(&f.dst, &dst_key));
+                }
+                outcome
+            }
             Err(e) => Err(e),
         };
 
