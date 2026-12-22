@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **`cli filter` refuses to write two objects of a run to one local file.** On a case-insensitive disk, two S3 keys that differ only in case overwrote each other, and the run still reported both as written.
 - **BREAKING: settings validation rejects a `source.exclude_key_regex` that matches every key** (empty, `.*`, `foo|`). It skipped every object while its events were acknowledged, so no log was delivered and `validate-settings` reported OK. An empty `CT_SOURCE_EXCLUDE_KEY_REGEX` is now an error too. To exclude nothing, use `^$`.
 - **The example rules and docs snippets no longer drop events on values the caller chooses.** Several matched on `userAgent`, `roleSessionName` or `type: AssumedRole` alone, so stolen role credentials could hide by copying a string. They now also need a role ARN or a resource. **If you copied rules from `examples/` or `docs/rules.md`, compare them again**, and replace the placeholder account and role names.
 - **Four example rules that could never match now do.** They looked for a session or service name in `sessionIssuer.principalId`, which holds only the role's ID.

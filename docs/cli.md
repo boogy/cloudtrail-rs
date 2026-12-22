@@ -98,6 +98,8 @@ Output is always gzip-faithful `.json.gz` with the canonical `application/x-gzip
 
 `filter` **refuses to write over any source object of the run** (`filter ./logs ./logs`, or overlapping directories or S3 prefixes such as `filter ./logs ./logs/sub` when a destination name is also a source) — the CLI's equivalent of the pipeline's self-trigger guard. Filtering in place destroys the original, and there is no undo for it. `behavior.dry_run` writes nothing, so it is exempt.
 
+It also **refuses to write two objects of one run to the same local file**, which happens on a case-insensitive disk (the macOS and Windows default) when two S3 keys differ only in case. The first is kept, the second is listed as failed, and the exit code is non-zero. A dry run does not detect this.
+
 ### `--settings`: filter the way the deployment filters
 
 Pass the deployment's settings document and a backfill selects and processes exactly the objects production would. Without it, built-in defaults apply, and `filter` refuses to run while any `CT_*` variable is set, since none of them would take effect. Honoured:

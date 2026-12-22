@@ -1064,6 +1064,55 @@ fn filter_batch_survives_closed_output_pipes() {
 }
 
 #[test]
+fn filter_refuses_to_write_two_objects_to_one_file() {
+    let rules_path = drop_decrypt_rules("filter-same-dest-rules");
+    let in_dir = temp_path("filter-same-dest-in");
+    let out_dir = temp_path("filter-same-dest-out");
+    for (dir, event) in [("a", "FromA"), ("b", "FromB")] {
+        std::fs::create_dir_all(in_dir.join(dir)).unwrap();
+        let body = format!(r#"{{"Records":[{{"eventName":"{event}"}}]}}"#);
+        std::fs::write(
+            in_dir.join(dir).join("x.json.gz"),
+            gzip_bytes(body.as_bytes()),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(out_dir.join("a")).unwrap();
+    std::os::unix::fs::symlink("a", out_dir.join("b")).unwrap();
+
+    // The second run finds the first run's file, which is not a collision by itself.
+    for _ in 0..2 {
+        let output = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .arg("filter")
+            .arg(&in_dir)
+            .arg(&out_dir)
+            .arg("--rules")
+            .arg(&rules_path)
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("1 object(s) failed"), "got: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let kept = if stdout.contains("a/x.json.gz ->") {
+            "FromA"
+        } else {
+            "FromB"
+        };
+        assert_eq!(
+            kept_event_names(&std::fs::read(out_dir.join("a/x.json.gz")).unwrap()),
+            vec![kept]
+        );
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&in_dir).unwrap();
+    std::fs::remove_dir_all(&out_dir).unwrap();
+}
+
+#[test]
 fn filter_copies_an_unparsable_object_verbatim_by_default() {
     let rules_path = drop_decrypt_rules("filter-unparsable-rules");
 
