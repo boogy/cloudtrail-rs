@@ -90,7 +90,7 @@ cloudtrail-rs test examples/rules.example.yaml sample-cloudtrail-log.json.gz
 
 Filters CloudTrail gzip objects through the exact same `buffer_run` / `stream_run` the Lambda binaries use. `source` and `dest` are each independently auto-detected:
 
-- a **local file** — `source` filters that one object to `dest` (a file path);
+- a **local file** — `source` filters that one object to `dest`: a file path, or an `s3://bucket/key` with the full object key (a prefix ending in `/` is refused);
 - a **local directory** — every in-scope object under it is filtered, mirroring each object's relative path into `dest` (a directory, created as needed). Key regexes match that relative path, so the default exclude skips `AWSLogs/…/CloudTrail-Digest/` but not a `CloudTrail-Digest/` folder directly under the directory you pass. Symlinked files are read; symlinked directories are skipped with a warning;
 - an **`s3://bucket/prefix`** — every in-scope object under that prefix is filtered, batch-style, same as a local directory.
 

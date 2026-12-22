@@ -7,6 +7,7 @@
 //! See `docs/cli.md`.
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Read;
@@ -628,6 +629,23 @@ async fn build_s3_if_needed(
     }
 }
 
+/// Escapes control characters: an S3 key can hold terminal escape sequences and
+/// newlines.
+fn printable(s: &str) -> Cow<'_, str> {
+    if !s.contains(char::is_control) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// What became of one object. Every variant carries enough to print the
 /// object's progress line without re-deriving where it went.
 enum ObjectOutcome {
@@ -703,8 +721,11 @@ fn single_dest_key(dst: &Location) -> anyhow::Result<String> {
     match dst {
         Location::Local(path) => Ok(path.to_string_lossy().into_owned()),
         Location::S3 { prefix, .. } => {
-            if prefix.is_empty() {
-                anyhow::bail!("s3 destination for a single file needs a key, not just a bucket");
+            if prefix.is_empty() || prefix.ends_with('/') {
+                anyhow::bail!(
+                    "s3 destination for a single file must be the full object key, \
+                     not a bucket or a prefix ending in '/'"
+                );
             }
             Ok(prefix.clone())
         }
@@ -844,8 +865,9 @@ impl Filterer {
                         if self.cfg.on_object_too_large == OnObjectTooLarge::Stream =>
                     {
                         eprintln!(
-                            "  note: {src_key} exceeds max_object_bytes ({limit}); \
-                             retrying via stream mode"
+                            "  note: {} exceeds max_object_bytes ({limit}); \
+                             retrying via stream mode",
+                            printable(src_key)
                         );
                         if dry_run {
                             self.process_dry_run_stream(src_key).await
@@ -998,8 +1020,10 @@ impl Filterer {
         dry_run: bool,
     ) -> anyhow::Result<ObjectOutcome> {
         eprintln!(
-            "  note: {src_key} did not parse ({error}); copying it verbatim \
-             (behavior.on_parse_error is \"copy\")"
+            "  note: {} did not parse ({}); copying it verbatim \
+             (behavior.on_parse_error is \"copy\")",
+            printable(src_key),
+            printable(&error.to_string())
         );
         if dry_run {
             self.metrics.add_objects_copied_unparsed(1);
@@ -1099,7 +1123,7 @@ async fn cmd_filter(
         None => enumerate(&src, &cfg.keys, &s3).await?,
     };
     if objects.is_empty() {
-        println!("no in-scope objects found under {source}");
+        println!("no in-scope objects found under {}", printable(source));
         return Ok(());
     }
 
@@ -1137,11 +1161,11 @@ async fn cmd_filter(
         };
         // The single-file path has no relative key; name the object by what
         // was fetched instead.
-        let label = if single_dst.is_some() {
+        let label = printable(if single_dst.is_some() {
             obj.fetch.as_str()
         } else {
             obj.rel.as_str()
-        };
+        });
 
         // An unsafe `rel` fails this object like any other error: never a silent
         // skip, never a stop, and it still drives the non-zero exit code.
@@ -1153,7 +1177,7 @@ async fn cmd_filter(
         match outcome {
             Ok(ObjectOutcome::Written(at)) => {
                 written += 1;
-                println!("  {label} -> {at}");
+                println!("  {label} -> {}", printable(&at));
             }
             Ok(ObjectOutcome::NothingKept) => {
                 fully_dropped += 1;
@@ -1161,7 +1185,11 @@ async fn cmd_filter(
             }
             Ok(ObjectOutcome::Copied(at, why)) => {
                 copied += 1;
-                println!("  {label} -> {at} ({}, copied verbatim)", why.label());
+                println!(
+                    "  {label} -> {} ({}, copied verbatim)",
+                    printable(&at),
+                    why.label()
+                );
             }
             Ok(ObjectOutcome::Skipped) => {
                 skipped += 1;
@@ -1171,8 +1199,9 @@ async fn cmd_filter(
                 println!("  {label} -> (dry run, nothing written)");
             }
             Err(e) => {
-                eprintln!("  {label} -> FAILED: {e:#}");
-                failures.push((label.to_string(), format!("{e:#}")));
+                let e = printable(&format!("{e:#}")).into_owned();
+                eprintln!("  {label} -> FAILED: {e}");
+                failures.push((label.into_owned(), e));
             }
         }
     }
@@ -1337,6 +1366,29 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_escapes_control_characters_only() {
+        assert_eq!(
+            printable("a/\u{1b}[2J\nb\u{9b}é.gz"),
+            "a/\\u{1b}[2J\\nb\\u{9b}é.gz"
+        );
+        assert_eq!(printable("logs/ü b.json.gz"), "logs/ü b.json.gz");
+    }
+
+    #[test]
+    fn single_file_to_s3_needs_a_full_object_key() {
+        let dst = |prefix: &str| Location::S3 {
+            bucket: "b".to_string(),
+            prefix: prefix.to_string(),
+        };
+        assert!(single_dest_key(&dst("")).is_err());
+        assert!(single_dest_key(&dst("out/")).is_err());
+        assert_eq!(
+            single_dest_key(&dst("out/a.json.gz")).unwrap(),
+            "out/a.json.gz"
+        );
+    }
 
     #[test]
     fn s3_objects_collide_only_within_one_bucket() {
