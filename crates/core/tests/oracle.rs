@@ -4,7 +4,7 @@
 //! the index is silent data loss. Needs the `testing` feature.
 #![cfg(feature = "testing")]
 
-use cloudtrail_rs_core::config::rules::RuleSet;
+use cloudtrail_rs_core::config::rules::{Match, MatchOp, Rule, RuleSet};
 use cloudtrail_rs_core::filter::{Decision, Engine};
 use cloudtrail_rs_core::testing::corpus;
 use serde_json::{Value, json};
@@ -163,6 +163,361 @@ fn shipped_describe_rule_keeps_denied_and_drops_successful() {
         Decision::Keep,
         "an AccessDenied automated Describe is a security signal and must be kept"
     );
+}
+
+fn with(mut record: Value, pointer: &str, value: Value) -> Value {
+    let (parent, key) = pointer.rsplit_once('/').expect("pointer has a parent");
+    record
+        .pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("parent is an object")
+        .insert(key.to_owned(), value);
+    record
+}
+
+fn call(source: &str, name: &str, role: &str) -> Value {
+    json!({
+        "eventSource": source,
+        "eventName": name,
+        "readOnly": true,
+        "userIdentity": {
+            "type": "AssumedRole",
+            "sessionContext": {"sessionIssuer": {
+                "type": "Role",
+                "userName": "app",
+                "arn": format!("arn:aws:iam::123456789012:role/{role}"),
+            }},
+        },
+    })
+}
+
+fn as_root(mut record: Value) -> Value {
+    record["userIdentity"] = json!({"type": "Root"});
+    record
+}
+
+/// `noise` must drop by the named rule, so a kept variant proves the guard and
+/// not a rule that never fires.
+fn assert_drops_noise_but_keeps_failures(rules: &str, cases: &[(&str, Value)]) -> Engine {
+    let rule_set = RuleSet::parse(rules.as_bytes()).expect("example must parse");
+    let names: Vec<String> = rule_set.rules.iter().map(|r| r.name.clone()).collect();
+    let engine = Engine::new(rule_set).expect("example must build an engine");
+    for (rule, noise) in cases {
+        match engine.evaluate_linear(noise) {
+            Decision::Drop { rule_idx } => assert_eq!(names[rule_idx], *rule),
+            Decision::Keep => panic!("{rule:?} no longer drops its noise"),
+        }
+        let denied = with(noise.clone(), "/errorCode", json!("AccessDenied"));
+        assert_eq!(
+            engine.evaluate_linear(&denied),
+            Decision::Keep,
+            "{rule:?} drops a denied call"
+        );
+    }
+    engine
+}
+
+fn keeps_failed_calls(rule: &Rule) -> bool {
+    rule.matches
+        .iter()
+        .any(|m| m.field == "errorCode" && matches!(m.op, MatchOp::Absent(true)) && !m.negate)
+}
+
+/// Root has no session issuer, so a rule that needs one cannot match it.
+fn keeps_root(rule: &Rule) -> bool {
+    let rejects_root = |m: &Match| match &m.op {
+        MatchOp::Regex(p) => (p == "^AssumedRole$") && !m.negate,
+        MatchOp::Equals(v) => (v == "Root") == m.negate,
+        MatchOp::AnyOf(vs) => vs.iter().any(|v| v == "Root") == m.negate,
+        MatchOp::Absent(_) => false,
+    };
+    rule.matches.iter().any(|m| {
+        if m.field == "userIdentity.type" {
+            rejects_root(m)
+        } else if m
+            .field
+            .starts_with("userIdentity.sessionContext.sessionIssuer.")
+        {
+            match m.op {
+                MatchOp::Absent(absent) => absent == m.negate,
+                _ => !m.negate,
+            }
+        } else {
+            false
+        }
+    })
+}
+
+fn assert_every_rule_keeps_evidence(rules: &str) -> usize {
+    let rules = RuleSet::parse(rules.as_bytes()).expect("must parse").rules;
+    for rule in &rules {
+        assert!(
+            keeps_failed_calls(rule),
+            "{:?} would drop failed calls",
+            rule.name
+        );
+        assert!(keeps_root(rule), "{:?} could drop root activity", rule.name);
+    }
+    rules.len()
+}
+
+#[test]
+fn every_example_rule_keeps_failed_calls_and_root() {
+    assert_every_rule_keeps_evidence(include_str!("../../../examples/rules.v2.example.yaml"));
+    assert_every_rule_keeps_evidence(include_str!("fixtures/rules.example.yaml"));
+}
+
+#[test]
+fn every_v2_docs_rule_keeps_failed_calls_and_root() {
+    for (docs, v1_rules) in [
+        (include_str!("../../../docs/rules.md"), 1),
+        (include_str!("../../../README.md"), 0),
+    ] {
+        let checked: usize = docs
+            .split("```yaml\n")
+            .skip(1)
+            .filter_map(|rest| rest.split("```").next())
+            .filter(|block| block.contains("- name:") && !block.contains("field_name:"))
+            .map(|block| {
+                if block.contains("version:") {
+                    assert_every_rule_keeps_evidence(block)
+                } else {
+                    assert_every_rule_keeps_evidence(&format!("version: 2.0.0\nrules:\n{block}"))
+                }
+            })
+            .sum();
+        assert_eq!(checked, docs.matches("- name:").count() - v1_rules);
+    }
+}
+
+#[test]
+fn v2_example_keeps_security_evidence() {
+    let s3 = "s3.amazonaws.com";
+    let kms = "kms.amazonaws.com";
+    let sts = "sts.amazonaws.com";
+    let data_key = call(kms, "GenerateDataKey", "app");
+    let dynamodb = call("dynamodb.amazonaws.com", "GetItem", "app");
+    let invoke = call("lambda.amazonaws.com", "Invoke", "app");
+    let ecr = call("ecr.amazonaws.com", "BatchGetImage", "dev-app");
+    let describe = call("ec2.amazonaws.com", "DescribeInstances", "app");
+    let config = call("config.amazonaws.com", "PutEvaluations", "app");
+    let web_identity = with(
+        call(sts, "AssumeRoleWithWebIdentity", "app"),
+        "/requestParameters",
+        json!({"roleArn": "arn:aws:iam::111122223333:role/ci"}),
+    );
+    let cases = [
+        ("KMS data-key operations", data_key.clone()),
+        (
+            "Routine S3 object reads by internal tooling",
+            call(s3, "GetObject", "app"),
+        ),
+        (
+            "SSM parameter reads by Lambda",
+            call("ssm.amazonaws.com", "GetParameter", "service-role/app"),
+        ),
+        (
+            "Successful read-only describes from automation",
+            describe.clone(),
+        ),
+        (
+            "KMS decrypts made through an AWS service",
+            with(
+                call(kms, "Decrypt", "app"),
+                "/userIdentity/invokedBy",
+                json!(s3),
+            ),
+        ),
+        ("DynamoDB reads outside the console", dynamodb.clone()),
+        (
+            "Lambda invokes by anything but root or IAM users",
+            invoke.clone(),
+        ),
+        ("ECR image pulls from non-production roles", ecr.clone()),
+        (
+            "Config rule evaluations that carry a session",
+            config.clone(),
+        ),
+        (
+            "Events touching any sandbox-account resource",
+            with(
+                call(sts, "AssumeRole", "app"),
+                "/resources",
+                json!([{"accountId": "111122223333"}]),
+            ),
+        ),
+        (
+            "Sandbox assume-role with no KMS resource involved",
+            web_identity.clone(),
+        ),
+        ("Tag lookups", call(s3, "ListTagsForResource", "app")),
+    ];
+    let engine = assert_drops_noise_but_keeps_failures(
+        include_str!("../../../examples/rules.v2.example.yaml"),
+        &cases,
+    );
+
+    let login = |identity: &str, result: &str| {
+        json!({
+            "eventSource": "signin.amazonaws.com",
+            "eventName": "ConsoleLogin",
+            "userIdentity": {"type": identity},
+            "responseElements": {"ConsoleLogin": result},
+        })
+    };
+    for (label, record) in [
+        ("failed user sign-in", login("IAMUser", "Failure")),
+        ("failed root sign-in", login("Root", "Failure")),
+        ("root sign-in", login("Root", "Success")),
+        ("root data key", as_root(data_key)),
+        (
+            "root log stream",
+            as_root(call("logs.amazonaws.com", "CreateLogStream", "app")),
+        ),
+        (
+            "root object delete",
+            with(
+                as_root(call(s3, "DeleteObject", "app")),
+                "/resources",
+                json!([{"type": "AWS::S3::Object", "ARN": "arn:aws:s3:::build-artifacts-x/k"}]),
+            ),
+        ),
+        (
+            "root tag lookup",
+            as_root(call(s3, "ListTagsForResource", "app")),
+        ),
+        ("root S3 read", as_root(call(s3, "GetObject", "app"))),
+        (
+            "root decrypt through a service",
+            with(
+                as_root(call(kms, "Decrypt", "app")),
+                "/userIdentity/invokedBy",
+                json!(s3),
+            ),
+        ),
+        (
+            "root decrypt from EKS",
+            with(
+                as_root(call(kms, "Decrypt", "app")),
+                "/sourceIPAddress",
+                json!("eks.amazonaws.com"),
+            ),
+        ),
+        (
+            "root target health",
+            with(
+                as_root(call(
+                    "elasticloadbalancing.amazonaws.com",
+                    "DescribeTargetHealth",
+                    "app",
+                )),
+                "/userAgent",
+                json!("aws-sdk-go/1.44.0 (go1.19)"),
+            ),
+        ),
+        ("root DynamoDB read", as_root(dynamodb)),
+        ("root invoke", as_root(invoke)),
+        ("root ECR pull", as_root(ecr)),
+        ("root describe", as_root(describe)),
+        (
+            "Config rule change",
+            with(config, "/eventName", json!("PutConfigRule")),
+        ),
+        (
+            "web identity outside the sandbox",
+            with(
+                web_identity,
+                "/requestParameters/roleArn",
+                json!("arn:aws:iam::123456789012:role/admin"),
+            ),
+        ),
+    ] {
+        assert_eq!(engine.evaluate_linear(&record), Decision::Keep, "{label}");
+    }
+}
+
+#[test]
+fn shipped_example_keeps_security_evidence() {
+    let sts = "sts.amazonaws.com";
+    let describe = with(
+        call("cloudtrail.amazonaws.com", "DescribeTrails", "app"),
+        "/userAgent",
+        json!("aws-cli/2.15.0"),
+    );
+    let state = with(
+        with(
+            call("s3.amazonaws.com", "GetObject", "terraform-ci"),
+            "/userAgent",
+            json!("Terraform/1.9.2"),
+        ),
+        "/requestParameters",
+        json!({"key": "prod/terraform.tfstate"}),
+    );
+    let cases = [
+        (
+            "Service Role STS Operations",
+            call(sts, "AssumeRole", "service-role/app"),
+        ),
+        (
+            "IAM Session Renewals",
+            with(
+                call(sts, "AssumeRole", "app"),
+                "/requestParameters",
+                json!({"roleSessionName": "botocore-session-1"}),
+            ),
+        ),
+        (
+            "DataDog Integration",
+            call(
+                "ec2.amazonaws.com",
+                "DescribeInstances",
+                "datadog-integration",
+            ),
+        ),
+        ("Terraform State Operations", state.clone()),
+        (
+            "Kubernetes Service Accounts",
+            with(
+                call(sts, "AssumeRoleWithWebIdentity", "app"),
+                "/requestParameters",
+                json!({"roleArn": "arn:aws:iam::123456789012:role/prod-eks-app-irsa-role"}),
+            ),
+        ),
+        ("Automated Tool Describe Operations", describe.clone()),
+    ];
+    let engine =
+        assert_drops_noise_but_keeps_failures(include_str!("fixtures/rules.example.yaml"), &cases);
+
+    for (label, record) in [
+        ("root describe", as_root(describe)),
+        ("root state read", as_root(state.clone())),
+        (
+            "root describe through Config",
+            with(
+                as_root(call("ec2.amazonaws.com", "DescribeInstances", "app")),
+                "/userIdentity/invokedBy",
+                json!("config.amazonaws.com"),
+            ),
+        ),
+        (
+            "root flow log stream",
+            with(
+                as_root(call("logs.amazonaws.com", "CreateLogStream", "app")),
+                "/requestParameters",
+                json!({"logGroupName": "/aws/vpc/flowlogs"}),
+            ),
+        ),
+        (
+            "state read by another role",
+            with(
+                state,
+                "/userIdentity/sessionContext/sessionIssuer/arn",
+                json!("arn:aws:iam::123456789012:role/admin"),
+            ),
+        ),
+    ] {
+        assert_eq!(engine.evaluate_linear(&record), Decision::Keep, "{label}");
+    }
 }
 
 #[test]

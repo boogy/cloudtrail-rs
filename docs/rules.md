@@ -53,6 +53,8 @@ rules:
 | `matches[].field_name` | Dotted path into the CloudTrail record (e.g. `userIdentity.sessionContext.sessionIssuer.arn`).                                                                                                |
 | `matches[].regex`      | Rust-regex pattern the field's string value must match. Mind the [YAML quoting trap](configuration.md#the-yaml-quoting-trap).                                                                 |
 
+> **v1 cannot keep failed calls.** It has no `absent` or `negate`, so the rule above also drops a denied `Decrypt`. Use [schema v2](#schema-v2) for new rules.
+
 > **`version` is semver here (`1.0.0`), integer in settings (`1`).** The two files use the same key name for different schemes; do not copy one into the other.
 
 ## Schema v2
@@ -71,6 +73,9 @@ rules:
         equals: "true"
       - field: userAgent
         any_of: ["aws-cli", "boto3"]
+      - field: userIdentity.type
+        equals: Root
+        negate: true
       - field: errorCode
         absent: true
       - field: resources[*].ARN
@@ -132,22 +137,43 @@ Extraction is **conservative**: a rule is only skipped when the index can prove 
 
 ```yaml
 # Falls into `always`: no anchors, index extraction gives up.
-- name: KMS operations
+- name: KMS operations, unanchored
   matches:
     - field: eventSource
       regex: "kms.amazonaws.com"
+    - field: readOnly
+      equals: "true"
+    - field: userIdentity.type
+      equals: Root
+      negate: true
+    - field: errorCode
+      absent: true
 
 # Indexed: a single anchored literal.
 - name: KMS operations
   matches:
     - field: eventSource
       regex: "^kms\\.amazonaws\\.com$"
+    - field: readOnly
+      equals: "true"
+    - field: userIdentity.type
+      equals: Root
+      negate: true
+    - field: errorCode
+      absent: true
 
 # Also indexed: an anchored literal alternation.
 - name: Monitoring services
   matches:
     - field: eventSource
       regex: "^(cloudwatch|logs|ec2)\\.amazonaws\\.com$"
+    - field: readOnly
+      equals: "true"
+    - field: userIdentity.type
+      equals: Root
+      negate: true
+    - field: errorCode
+      absent: true
 
 # Also indexed, on both dimensions, without a regex.
 - name: KMS decrypts
@@ -156,12 +182,22 @@ Extraction is **conservative**: a rule is only skipped when the index can prove 
       equals: kms.amazonaws.com
     - field: eventName
       any_of: ["Decrypt", "GenerateDataKey"]
+    - field: userIdentity.type
+      equals: Root
+      negate: true
+    - field: errorCode
+      absent: true
 
 # Indexed on eventName alone: no eventSource condition is fine.
-- name: Console logins
+- name: Tag lookups
   matches:
     - field: eventName
-      equals: ConsoleLogin
+      equals: ListTagsForResource
+    - field: userIdentity.type
+      equals: Root
+      negate: true
+    - field: errorCode
+      absent: true
 ```
 
 Rules that constrain neither field (filtering purely on `userIdentity.*`, `userAgent`, etc.) are legitimate and will always land in `always` — the warning is informational there, not necessarily something to fix.
@@ -178,6 +214,8 @@ Every rule here is an **exclusion**. Matching means "this event is noise, discar
 So the records you pay most for are the ones you are keeping — the interesting ones you are not filtering. You cannot short-circuit them by writing better rules; you can only stop them from reaching rules in the first place, which is what the index does. That makes index coverage the primary lever, and everything else secondary.
 
 One correctness caution before optimizing: a broader rule drops more, and a rule that over-matches silently destroys audit evidence. Verify with [`cloudtrail-rs test`](cli.md#test-rules-samplejsongz) against a real sample before shipping a rule written for speed.
+
+Keep the evidence: end a rule with `errorCode` + `absent: true` so failed calls survive, restrict broad rules to `readOnly` calls, and do not match root. Never drop `ConsoleLogin`: a failed sign-in has no `errorCode`, only `responseElements.ConsoleLogin: Failure`, so the `errorCode` guard does not keep it.
 
 ### Order rules by how often they fire
 
