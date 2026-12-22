@@ -238,7 +238,7 @@ If you cannot enable `ReportBatchItemFailures` on the mapping for some reason, s
 
 A function timeout returns no response, so partial batch responses cannot help: the **whole batch** is retried, including messages already done. Reprocessing them is safe (same destination key), but their receive counts rise and they can reach the DLQ along with the slow one.
 
-- **Batch size:** small enough that a full batch of your largest objects finishes within the function timeout. `1` stops one slow object from affecting others.
+- **Batch size:** small enough that a full batch of your largest objects, plus 16 seconds for a hung rules refresh, finishes within the function timeout. `1` stops one slow object from affecting others.
 - **Visibility timeout:** at least six times the function timeout, plus `MaximumBatchingWindowInSeconds` if set ([AWS guidance](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)).
 - **DLQ:** configure one with `maxReceiveCount` of at least 5 and a longer retention than the source queue, and alarm on its depth. Without one, a message that keeps failing is lost when its retention expires.
 
@@ -260,7 +260,7 @@ That residual risk concentrates in the three **asynchronously invoked** topologi
 If you run `lambda-s3`, `lambda-sns` or `lambda-eventbridge`:
 
 1. Configure an **on-failure destination** (or DLQ) on the function's async invocation config. This is the piece that makes a repeated failure recoverable instead of silent — it matters for every hard failure, not just oversized objects.
-2. Size the **timeout** against your largest expected object, not your median one, and alarm on Lambda `Duration` approaching it.
+2. Size the **timeout** against your largest expected object, not your median one, and alarm on Lambda `Duration` approaching it. Add 16 seconds: when the rules endpoint hangs, a rules refresh can take that long before the cached rules are used. Lambda's default of 3 seconds is too short.
 3. Leave `on_object_too_large: stream`. `error` converts "large object" from a mode switch into a permanent failure.
 
 ## Rollout guidance

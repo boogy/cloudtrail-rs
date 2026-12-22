@@ -391,17 +391,8 @@ jobs:
           done
           echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
 
-          {
-            echo "tags<<EOF"
-            echo "ghcr.io/${ghcr_ns}/cloudtrail-rs:lambda-${m}-${version}"
-            echo "docker.io/${DOCKERHUB_NS}/cloudtrail-rs:lambda-${m}-${version}"
-            if [[ "$latest" == true ]]; then
-              echo "ghcr.io/${ghcr_ns}/cloudtrail-rs:lambda-${m}-latest"
-              echo "docker.io/${DOCKERHUB_NS}/cloudtrail-rs:lambda-${m}-latest"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "ghcr_image=ghcr.io/${ghcr_ns}/cloudtrail-rs" >> "$GITHUB_OUTPUT"
           echo "dockerhub_image=docker.io/${DOCKERHUB_NS}/cloudtrail-rs" >> "$GITHUB_OUTPUT"
 
@@ -449,25 +440,53 @@ jobs:
           cosign sign --yes "${{ steps.ctx.outputs.ghcr_image }}@${DIGEST}"
           cosign sign --yes "${{ steps.ctx.outputs.dockerhub_image }}@${DIGEST}"
 
+      # Version tags are immutable: a re-run keeps the published one.
       - name: Tag the signed manifest
+        id: tag
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          TAGS: ${{ steps.ctx.outputs.tags }}
+          IMAGES: ${{ steps.ctx.outputs.ghcr_image }} ${{ steps.ctx.outputs.dockerhub_image }}
+          MODULE: ${{ matrix.module }}
+          VERSION: ${{ steps.ctx.outputs.version }}
+          LATEST: ${{ steps.ctx.outputs.latest }}
         run: |
           set -euo pipefail
-          while read -r tag; do
-            docker buildx imagetools create -t "$tag" "${tag%:*}@${DIGEST}"
-            [ "$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')" = "$DIGEST" ]
-          done <<<"$TAGS"
+          err="$(mktemp)"
+          digest_of() { docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}'; }
+          point() {
+            docker buildx imagetools create -t "$1" "${1%:*}@$2"
+            [ "$(digest_of "$1")" = "$2" ]
+          }
+          refs=""
+          for image in $IMAGES; do
+            tag="$image:lambda-$MODULE-$VERSION"
+            if digest="$(digest_of "$tag" 2>"$err")"; then
+              cosign verify "$image@$digest" >/dev/null \
+                --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com
+              echo "::notice::$tag is already published as $digest; keeping it"
+            elif grep -qF "$tag: not found" "$err"; then
+              digest="$DIGEST"
+              point "$tag" "$digest"
+            else
+              cat "$err" >&2
+              exit 1
+            fi
+            if [[ "$LATEST" == true ]]; then
+              point "$image:lambda-$MODULE-latest" "$digest"
+            fi
+            refs="${refs:+$refs }$image@$digest"
+          done
+          echo "refs=$refs" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         env:
-          IMAGE: ${{ steps.ctx.outputs.ghcr_image }}@${{ steps.build.outputs.digest }}
+          REFS: ${{ steps.tag.outputs.refs }}
         run: |
           {
             echo "### lambda-${{ matrix.module }} — ${GITHUB_REF_NAME#v}"
             echo ""
-            echo "Image: \`$IMAGE\`"
+            for ref in $REFS; do echo "- \`$ref\`"; done
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------

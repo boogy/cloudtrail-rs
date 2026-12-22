@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::Context;
@@ -30,6 +30,13 @@ use cloudtrail_rs_core::model::PutMeta;
 use cloudtrail_rs_core::ports::{ConfigSource, ObjectStore};
 use cloudtrail_rs_core::process::{DiscardStore, Outcome, RecordTally, buffer_run, stream_run};
 use flate2::read::MultiGzDecoder;
+
+/// `println!`/`eprintln!` that ignore write errors: a closed pipe must not abort a batch.
+macro_rules! progress {
+    ($stream:ident, $($arg:tt)*) => {{
+        let _ = writeln!(std::io::$stream(), $($arg)*);
+    }};
+}
 
 /// Object metadata for every gzip object this CLI writes to S3, matching the
 /// canonical `PutMeta` the Lambda pipeline uses.
@@ -864,7 +871,8 @@ impl Filterer {
                     Err(CoreError::ObjectTooLarge { limit })
                         if self.cfg.on_object_too_large == OnObjectTooLarge::Stream =>
                     {
-                        eprintln!(
+                        progress!(
+                            stderr,
                             "  note: {} exceeds max_object_bytes ({limit}); \
                              retrying via stream mode",
                             printable(src_key)
@@ -1019,7 +1027,8 @@ impl Filterer {
         error: &CoreError,
         dry_run: bool,
     ) -> anyhow::Result<ObjectOutcome> {
-        eprintln!(
+        progress!(
+            stderr,
             "  note: {} did not parse ({}); copying it verbatim \
              (behavior.on_parse_error is \"copy\")",
             printable(src_key),
@@ -1123,7 +1132,11 @@ async fn cmd_filter(
         None => enumerate(&src, &cfg.keys, &s3).await?,
     };
     if objects.is_empty() {
-        println!("no in-scope objects found under {}", printable(source));
+        progress!(
+            stdout,
+            "no in-scope objects found under {}",
+            printable(source)
+        );
         return Ok(());
     }
 
@@ -1177,15 +1190,19 @@ async fn cmd_filter(
         match outcome {
             Ok(ObjectOutcome::Written(at)) => {
                 written += 1;
-                println!("  {label} -> {}", printable(&at));
+                progress!(stdout, "  {label} -> {}", printable(&at));
             }
             Ok(ObjectOutcome::NothingKept) => {
                 fully_dropped += 1;
-                println!("  {label} -> (all records dropped, nothing written)");
+                progress!(
+                    stdout,
+                    "  {label} -> (all records dropped, nothing written)"
+                );
             }
             Ok(ObjectOutcome::Copied(at, why)) => {
                 copied += 1;
-                println!(
+                progress!(
+                    stdout,
                     "  {label} -> {} ({}, copied verbatim)",
                     printable(&at),
                     why.label()
@@ -1193,14 +1210,14 @@ async fn cmd_filter(
             }
             Ok(ObjectOutcome::Skipped) => {
                 skipped += 1;
-                println!("  {label} -> (unrecognized shape, skipped)");
+                progress!(stdout, "  {label} -> (unrecognized shape, skipped)");
             }
             Ok(ObjectOutcome::DryRun) => {
-                println!("  {label} -> (dry run, nothing written)");
+                progress!(stdout, "  {label} -> (dry run, nothing written)");
             }
             Err(e) => {
                 let e = printable(&format!("{e:#}")).into_owned();
-                eprintln!("  {label} -> FAILED: {e}");
+                progress!(stderr, "  {label} -> FAILED: {e}");
                 failures.push((label.into_owned(), e));
             }
         }
@@ -1210,29 +1227,34 @@ async fn cmd_filter(
     if f.cfg.dry_run {
         // The unrecognized count is the number of objects the real run would
         // hand to `behavior.on_unrecognized_object`.
-        println!(
+        progress!(
+            stdout,
             "dry run: {} object(s) evaluated ({} unrecognized, {} failed), nothing written",
             objects.len(),
             snap.unrecognized_objects,
             failures.len()
         );
     } else {
-        println!(
+        progress!(
+            stdout,
             "processed {} object(s): {written} written, {fully_dropped} fully dropped, \
              {copied} copied verbatim, {skipped} skipped, {} failed",
             objects.len(),
             failures.len()
         );
     }
-    println!(
+    progress!(
+        stdout,
         "records: {} in, {} kept, {} dropped",
-        snap.records_in, snap.records_kept, snap.records_dropped
+        snap.records_in,
+        snap.records_kept,
+        snap.records_dropped
     );
 
     if !failures.is_empty() {
-        eprintln!("{} object(s) failed:", failures.len());
+        progress!(stderr, "{} object(s) failed:", failures.len());
         for (label, err) in &failures {
-            eprintln!("  {label}: {err}");
+            progress!(stderr, "  {label}: {err}");
         }
         anyhow::bail!("{} of {} object(s) failed", failures.len(), objects.len());
     }
@@ -1357,7 +1379,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     if let Err(e) = result {
-        eprintln!("error: {e:#}");
+        progress!(stderr, "error: {e:#}");
         std::process::exit(1);
     }
     Ok(())

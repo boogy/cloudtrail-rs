@@ -125,7 +125,9 @@ The document goes through the same `Settings::from_parts` validation `validate-s
 
 ### Failures
 
-A batch does **not** stop at the first bad object. Every object is attempted, the summary still prints, and the failures are listed afterwards on stderr with a non-zero exit — so a large backfill tells you exactly which objects need a second pass instead of dying halfway with no report.
+A batch does **not** stop at the first bad object. Every object is attempted, the summary still prints, and the failures are listed afterwards on stderr with a non-zero exit — so a large backfill tells you exactly which objects need a second pass instead of dying halfway with no report. Closing the output early (`| head`) does not stop it either.
+
+The source is listed in full first. If any part of it cannot be listed, such as an unreadable subdirectory, `filter` exits non-zero before processing anything.
 
 **Local → local (see filtering happen with plain folders, no AWS needed):**
 

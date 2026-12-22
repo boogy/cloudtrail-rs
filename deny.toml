@@ -5,8 +5,7 @@
 all-features = true
 
 [advisories]
-# RUSTSEC advisory database checks. Unmaintained/unsound are warnings so a
-# transitive dep going unmaintained does not block a release on its own.
+# RUSTSEC advisory database checks. Every reported advisory is an error and blocks a release.
 version = 2
 yanked = "deny"
 # Direct dependencies only: skips `unsafe-libyaml` (RUSTSEC-2024-0449), via `serde_yaml_ng`.
