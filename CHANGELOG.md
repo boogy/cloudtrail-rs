@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **The example rules and the v2 snippets in the docs and README no longer drop security evidence.** Copied as they were, they dropped failed and root console sign-ins, denied `AssumeRole` calls, `PutConfigRule`, root activity, and in two snippets every KMS call. **If you copied rules from `examples/`, `docs/rules.md` or `README.md`, compare them with the new versions.** A failed `ConsoleLogin` has no `errorCode`, so `errorCode` + `absent: true` does not keep it.
 - **Stream mode limits the memory one value can take.** A multi-gigabyte record, key or nesting in a small compressed object could exhaust the Lambda's memory. An object with a record or key over 8 MiB, or over 64 Mi brackets in one value outside `Records`, now counts as unparsable, so `behavior.on_parse_error` applies.
 - **A self-trigger on SQS fails only its own message** when `partial_batch_failures` is on. One event for an object under `destination.key_prefix` in the source bucket failed the whole batch and could push healthy messages to the DLQ. Alarm on `ObjectsFailed`: Lambda `Errors` no longer moves for it on SQS.
 - **`cli filter` escapes control characters in object names it prints.** An S3 key could send escape sequences to the terminal or forge output lines.

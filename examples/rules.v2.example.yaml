@@ -3,13 +3,19 @@
 # =============================================================================
 #
 # Every v2 option appears at least once here, on realistic CloudTrail noise.
-# `examples/rules.example.yaml` is the v1-style ruleset (dotted `field_name` +
-# `regex` only); this file is the one to copy from when writing new rules.
+# `examples/rules.example.yaml` is a larger ruleset built mostly from `regex`;
+# this file is the one to copy from when writing new rules.
 #
 # EVALUATION MODEL
 #   - AND within a rule  — every condition in `matches[]` must match.
 #   - OR across rules    — if ANY rule matches, the record is DROPPED.
 #   Rules are exclusions. Matching means "this event is noise, drop it".
+#
+# WHAT NOT TO DROP
+#   Failed calls, sign-ins and root activity are evidence. Every rule below
+#   has `errorCode` + `absent: true`, which keeps failed API calls. That does
+#   NOT work for `ConsoleLogin`: a failed sign-in has no `errorCode`, only
+#   `responseElements.ConsoleLogin: Failure`. Do not drop `ConsoleLogin`.
 #
 # WHAT A CONDITION LOOKS LIKE
 #   - field:  a dotted path, with optional `[N]` / `[*]` array subscripts
@@ -61,6 +67,11 @@ rules:
         equals: Decrypt
       - field: sourceIPAddress
         equals: eks.amazonaws.com
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ===========================================================================
   # 2. `any_of` — a fixed set of allowed values
@@ -77,9 +88,13 @@ rules:
           - GenerateDataKeyWithoutPlaintext
           - Encrypt
           - ReEncrypt
+      - field: userIdentity.type
+        any_of: [AssumedRole, AWSService]
+      - field: errorCode
+        absent: true
 
   # `any_of` on both dimensions at once — the index intersects them, so this
-  # rule is a candidate only for the 3x2 combinations it actually names.
+  # rule is a candidate only for the 2x4 combinations it actually names.
   - name: Routine S3 object reads by internal tooling
     matches:
       - field: eventSource
@@ -88,6 +103,8 @@ rules:
         any_of: [GetObject, HeadObject, ListObjects, ListObjectsV2]
       - field: userIdentity.type
         equals: AssumedRole
+      - field: errorCode
+        absent: true
 
   # ===========================================================================
   # 3. `regex` — Rust-regex, matched against the resolved scalar
@@ -102,6 +119,11 @@ rules:
         regex: "^logs\\.amazonaws\\.com$"
       - field: eventName
         regex: "^(CreateLogStream|PutLogEvents|DescribeLogStreams)$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # Regex where a regex is genuinely warranted: an unbounded shape no fixed set
   # can express. NOTE this rule constrains eventName with a character class, so
@@ -115,19 +137,23 @@ rules:
         regex: "^GetParameters?$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
         regex: "^arn:aws:iam::\\d{12}:role/service-role/.*$"
+      - field: errorCode
+        absent: true
 
   # ===========================================================================
   # 4. `absent` — the operator v1 could not express at all
   # ===========================================================================
   # `absent: true` matches when the path resolves to NOTHING: the key is
   # missing, or it is `null`, or it lands on an object/array rather than a
-  # scalar. Here: successful calls only, since a failure sets `errorCode`.
+  # scalar. Here: successful calls only, since a failed EC2 call sets `errorCode`.
   - name: Successful read-only describes from automation
     matches:
       - field: eventSource
         equals: ec2.amazonaws.com
       - field: eventName
         regex: "^Describe[A-Za-z]+$"
+      - field: userIdentity.type
+        equals: AssumedRole
       - field: readOnly
         equals: "true" # JSON `true` compares as the string "true"
       - field: errorCode
@@ -135,14 +161,18 @@ rules:
 
   # `absent: false` is the inverse: the field must resolve to a scalar. Use it
   # to require that a field is present without pinning its value.
-  - name: Failed STS calls that carry any error code
+  - name: KMS decrypts made through an AWS service
     matches:
       - field: eventSource
-        equals: sts.amazonaws.com
+        equals: kms.amazonaws.com
       - field: eventName
-        equals: AssumeRole
-      - field: errorCode
+        equals: Decrypt
+      - field: userIdentity.type
+        equals: AssumedRole
+      - field: userIdentity.invokedBy
         absent: false # present, value irrelevant
+      - field: errorCode
+        absent: true
 
   # ===========================================================================
   # 5. `negate` — invert one condition, then AND it with the rest
@@ -155,24 +185,32 @@ rules:
         equals: dynamodb.amazonaws.com
       - field: eventName
         any_of: [GetItem, BatchGetItem, Query, Scan]
+      - field: userIdentity.type
+        equals: AssumedRole
+      - field: errorCode
+        absent: true
       - field: userAgent
         equals: console.amazonaws.com
         negate: true
 
   # `negate` with `any_of` — "none of these values".
-  - name: Lambda invokes from unexpected principals
+  - name: Lambda invokes by anything but root or IAM users
     matches:
       - field: eventSource
         equals: lambda.amazonaws.com
       - field: eventName
         equals: Invoke
       - field: userIdentity.type
-        any_of: [AWSService, AssumedRole]
+        any_of: [Root, IAMUser]
         negate: true
+      - field: errorCode
+        absent: true
 
   # `negate` with `regex` — "does not match this pattern". Useful for carving
   # an exception out of a broad rule: drop ECR pulls, except the ones coming
-  # from a production account role.
+  # from a production account role. A missing field makes a negated condition
+  # true, so `absent: false` on the same field keeps pulls that have no role,
+  # such as root's.
   - name: ECR image pulls from non-production roles
     matches:
       - field: eventSource
@@ -182,19 +220,25 @@ rules:
       - field: userIdentity.sessionContext.sessionIssuer.arn
         regex: "^arn:aws:iam::\\d{12}:role/prod-.*$"
         negate: true
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        absent: false
+      - field: errorCode
+        absent: true
 
   # `negate` with `absent` — "this field DOES resolve to a scalar", the long way
   # round. `absent: false` says the same thing more directly; both are shown so
   # the negation semantics are unambiguous.
-  - name: Config recorder writes that carry a session
+  - name: Config rule evaluations that carry a session
     matches:
       - field: eventSource
         equals: config.amazonaws.com
       - field: eventName
-        any_of: [PutEvaluations, PutConfigRule]
+        equals: PutEvaluations
       - field: userIdentity.sessionContext.sessionIssuer.userName
         absent: true
         negate: true
+      - field: errorCode
+        absent: true
 
   # ===========================================================================
   # 6. Nested paths — dotted traversal into objects
@@ -211,6 +255,8 @@ rules:
         regex: "^[a-z0-9.-]+\\.amazonaws\\.com$"
       - field: readOnly
         equals: "true"
+      - field: errorCode
+        absent: true
   # NOTE: this rule names neither eventSource nor eventName, so it lands in the
   # `always` bucket and its conditions run against EVERY record. That is a
   # legitimate thing to want — it is just the expensive shape. `validate` warns
@@ -233,6 +279,11 @@ rules:
         equals: AWS::S3::Object
       - field: resources[0].ARN
         regex: "^arn:aws:s3:::build-artifacts-[a-z0-9-]+/.*$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ---------------------------------------------------------------------------
   # THE WILDCARD CLIFF — read before copying the next rule
@@ -256,6 +307,11 @@ rules:
         equals: AssumeRole
       - field: resources[*].accountId
         equals: "111122223333"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # Negated wildcard: "no element matches". `negate` inverts the whole
   # existential test, so this reads as "none of the resources is KMS".
@@ -268,6 +324,13 @@ rules:
       - field: resources[*].type
         equals: AWS::KMS::Key
         negate: true
+      - field: requestParameters.roleArn
+        regex: "^arn:aws:iam::111122223333:role/.*$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ===========================================================================
   # 8. Condition order — cheapest and most selective first
@@ -284,15 +347,24 @@ rules:
         equals: DescribeTargetHealth
       - field: userAgent # only reached when both above matched
         regex: "^aws-sdk-go/1\\.[0-9]+\\.[0-9]+ .*$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ===========================================================================
   # 9. Single-dimension rules
   # ===========================================================================
   # Constraining only eventName is fine — the index uses whichever dimensions a
-  # rule supplies, and one is enough to skip most records.
-  - name: Console login noise
+  # rule supplies, and one is enough to skip most records. Here many services
+  # share the event name.
+  - name: Tag lookups
     matches:
       - field: eventName
-        equals: ConsoleLogin
+        equals: ListTagsForResource
+      - field: userIdentity.type
+        equals: Root
+        negate: true
       - field: errorCode
         absent: true

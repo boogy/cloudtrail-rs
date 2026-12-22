@@ -26,6 +26,10 @@
 #
 # The service will DROP/FILTER events that match ALL conditions within a rule
 # If ANY rule matches, the event is filtered out
+#
+# Failed calls, sign-ins and root activity are evidence: do not drop them.
+# Every rule has `errorCode` + `absent: true`, which keeps failed calls.
+# No rule can match root: each one excludes it or requires another identity.
 
 # Configuration version (supports semantic versioning)
 version: 2.0.0
@@ -59,6 +63,11 @@ rules:
         regex: "^kms\\.amazonaws\\.com$"
       - field: sourceIPAddress
         regex: "^eks\\.amazonaws\\.com$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # Filter EKS nodegroup launch template operations
   - name: EKS Nodegroup Launch Templates
@@ -71,6 +80,8 @@ rules:
         regex: "^eks-nodegroup\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
         regex: "^arn:aws:iam::\\d{12}:role/aws-service-role/eks-nodegroup\\.amazonaws\\.com/AWSServiceRoleForAmazonEKSNodegroup$"
+      - field: errorCode
+        absent: true
 
   # Filter EKS cluster describe operations (frequent, non-security relevant)
   - name: EKS Describe Operations
@@ -81,6 +92,8 @@ rules:
         regex: "^eks\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
         regex: "AWSServiceRoleForAmazonEKS$"
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # IAM AND AUTHENTICATION EVENTS
@@ -95,6 +108,8 @@ rules:
         regex: "^sts\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
         regex: "^arn:aws:iam::\\d{12}:role/(aws-service-role|service-role)/.*$"
+      - field: errorCode
+        absent: true
 
   # Filter IAM role session renewals
   - name: IAM Session Renewals
@@ -105,6 +120,8 @@ rules:
         regex: "^(botocore-session-|aws-sdk-|terraform-)\\d+"
       - field: userIdentity.type
         regex: "^AssumedRole$"
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # MONITORING AND LOGGING SERVICES
@@ -121,6 +138,8 @@ rules:
         regex: "^Role$"
       - field: userIdentity.sessionContext.sessionIssuer.principalId
         regex: "^AROA.*:aws-lambda-.*$"
+      - field: errorCode
+        absent: true
 
   # Filter DataDog integration operations
   - name: DataDog Integration
@@ -131,6 +150,8 @@ rules:
         regex: "datadog-integration"
       - field: eventName
         regex: "^(Describe|List|Get).*$"
+      - field: errorCode
+        absent: true
 
   # Filter AWS Config recorder operations
   - name: AWS Config Recorder
@@ -141,6 +162,11 @@ rules:
         regex: "^config\\.amazonaws\\.com$"
       - field: eventName
         regex: "^(Describe|List|Get).*$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # STORAGE SERVICES
@@ -155,6 +181,11 @@ rules:
         regex: "^s3\\.amazonaws\\.com$"
       - field: userIdentity.invokedBy
         regex: "^(s3\\.amazonaws\\.com|replication\\.s3\\.amazonaws\\.com)$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # Filter S3 access from CloudFront distributions
   - name: CloudFront S3 Access
@@ -165,6 +196,11 @@ rules:
         regex: "^s3\\.amazonaws\\.com$"
       - field: userIdentity.accountId
         regex: "^amazon-cf$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # COMPUTE SERVICES
@@ -179,6 +215,11 @@ rules:
         regex: "^ec2\\.amazonaws\\.com$"
       - field: sourceIPAddress
         regex: "^ec2\\.amazonaws\\.com$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # Filter Lambda internal operations
   - name: Lambda Internal Operations
@@ -189,6 +230,11 @@ rules:
         regex: "^lambda\\.amazonaws\\.com$"
       - field: userIdentity.invokedBy
         regex: "^lambda\\.amazonaws\\.com$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # Filter Auto Scaling health checks
   - name: Auto Scaling Health Checks
@@ -199,8 +245,10 @@ rules:
         regex: "^autoscaling\\.amazonaws\\.com$"
       - field: userIdentity.type
         regex: "^AssumedRole$"
-      - field: userAgent
-        regex: "health-check"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        regex: "^arn:aws:iam::\\d{12}:role/health-check-.*$"
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # DATABASE SERVICES
@@ -215,6 +263,11 @@ rules:
         regex: "^rds\\.amazonaws\\.com$"
       - field: userIdentity.invokedBy
         regex: "^rds\\.amazonaws\\.com$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # Filter DynamoDB auto-scaling operations
   - name: DynamoDB Auto Scaling
@@ -225,6 +278,8 @@ rules:
         regex: "^dynamodb\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.principalId
         regex: "dynamodb-application-autoscaling"
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # NETWORKING SERVICES
@@ -239,6 +294,11 @@ rules:
         regex: "^logs\\.amazonaws\\.com$"
       - field: requestParameters.logGroupName
         regex: "/aws/vpc/flowlogs"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # Filter Route53 health check operations
   - name: Route53 Health Checks
@@ -249,6 +309,11 @@ rules:
         regex: "^route53\\.amazonaws\\.com$"
       - field: sourceIPAddress
         regex: "^route53healthchecker\\.amazonaws\\.com$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # SECURITY SERVICES
@@ -265,6 +330,8 @@ rules:
         regex: "^AssumedRole$"
       - field: userIdentity.sessionContext.sessionIssuer.principalId
         regex: "aws-securityhub"
+      - field: errorCode
+        absent: true
 
   # Filter GuardDuty internal operations
   - name: GuardDuty Internal Operations
@@ -275,6 +342,11 @@ rules:
         regex: "^(GetDetector|ListFindings|GetFindings)$"
       - field: userIdentity.invokedBy
         regex: "^guardduty\\.amazonaws\\.com$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # DEVELOPMENT AND CI/CD
@@ -289,6 +361,8 @@ rules:
         regex: "^(BatchGetBuilds|ListBuildsForProject)$"
       - field: userIdentity.sessionContext.sessionIssuer.principalId
         regex: "codebuild\\.amazonaws\\.com"
+      - field: errorCode
+        absent: true
 
   # Filter CodePipeline executions
   - name: CodePipeline Executions
@@ -299,6 +373,8 @@ rules:
         regex: "^(GetPipelineExecution|GetPipelineState)$"
       - field: userIdentity.type
         regex: "^AssumedRole$"
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # THIRD-PARTY INTEGRATIONS
@@ -315,6 +391,10 @@ rules:
         regex: ".*\\.tfstate.*"
       - field: userAgent
         regex: ".*Terraform.*"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        regex: "^arn:aws:iam::\\d{12}:role/terraform-.*$"
+      - field: errorCode
+        absent: true
 
   # Filter Kubernetes service account operations
   - name: Kubernetes Service Accounts
@@ -325,6 +405,11 @@ rules:
         regex: "^sts\\.amazonaws\\.com$"
       - field: requestParameters.roleArn
         regex: ".*:role/.*-eks-.*-irsa-.*"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
+      - field: errorCode
+        absent: true
 
   # ============================================================================
   # HIGH-VOLUME LOW-VALUE EVENTS
@@ -340,6 +425,9 @@ rules:
         regex: "^true$"
       - field: userAgent
         regex: "^(aws-cli|boto3|aws-sdk-go|aws-sdk-java).*$"
+      - field: userIdentity.type
+        equals: Root
+        negate: true
       - field: errorCode
         absent: true
 
@@ -352,3 +440,5 @@ rules:
         regex: "^(DetectStackDrift|DescribeStackDriftDetectionStatus)$"
       - field: userIdentity.type
         regex: "^AssumedRole$"
+      - field: errorCode
+        absent: true

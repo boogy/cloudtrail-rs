@@ -39,13 +39,21 @@ A CloudTrail record is **dropped** when it matches any exclusion rule; a rule ma
 
 ```yaml
 # rules.yaml — drop the matching (noisy) records, keep the rest
+version: 2.0.0
 rules:
   - name: EKS KMS operations
     matches: # AND — all conditions must match
-      - field_name: eventSource
-        regex: "^kms\\.amazonaws\\.com$"
-      - field_name: sourceIPAddress
-        regex: "^eks\\.amazonaws\\.com$"
+      - field: eventSource
+        equals: kms.amazonaws.com
+      - field: eventName
+        any_of: [Decrypt, Encrypt, GenerateDataKey]
+      - field: sourceIPAddress
+        equals: eks.amazonaws.com
+      - field: userIdentity.type # keep root activity
+        equals: Root
+        negate: true
+      - field: errorCode # keep failed calls
+        absent: true
 ```
 
 See [Rules](docs/rules.md) for the schema and the `always`-bucket optimization, and [Configuration](docs/configuration.md) for the full `CT_*` reference.
