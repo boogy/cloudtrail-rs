@@ -962,6 +962,61 @@ fn filter_batch_continues_past_a_failure_and_exits_nonzero() {
     std::fs::remove_dir_all(&out_dir).unwrap();
 }
 
+fn closed_pipe() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer
+}
+
+#[test]
+fn reports_exit_zero_when_the_output_pipe_is_closed() {
+    let rules_path = drop_decrypt_rules("closed-pipe-report-rules");
+    let sample = temp_path("closed-pipe-report.json.gz");
+    std::fs::write(
+        &sample,
+        gzip_bytes(br#"{"Records":[{"eventName":"Decrypt"}]}"#),
+    )
+    .unwrap();
+    let settings_path = write_settings(
+        "closed-pipe-report-settings.yaml",
+        "version: 1\nsource:\n  allowed_buckets: [trail-bucket]\n\
+         rules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: out\n",
+    );
+
+    let commands: [&[&std::ffi::OsStr]; 3] = [
+        &["validate".as_ref(), rules_path.as_ref()],
+        &["test".as_ref(), rules_path.as_ref(), sample.as_ref()],
+        &["validate-settings".as_ref(), settings_path.as_ref()],
+    ];
+    for args in commands {
+        let status = std::process::Command::new(assert_cmd::cargo::cargo_bin("cloudtrail-rs"))
+            .args(args)
+            .stdout(closed_pipe())
+            .stderr(closed_pipe())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0), "{args:?}");
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_file(&sample).unwrap();
+    std::fs::remove_file(&settings_path).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_report_that_cannot_be_written_is_an_error() {
+    let rules_path = drop_decrypt_rules("full-disk-rules");
+    let status = std::process::Command::new(assert_cmd::cargo::cargo_bin("cloudtrail-rs"))
+        .arg("validate")
+        .arg(&rules_path)
+        .stdout(std::fs::File::create("/dev/full").unwrap())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+    std::fs::remove_file(&rules_path).unwrap();
+}
+
 #[test]
 fn filter_batch_survives_closed_output_pipes() {
     let rules_path = drop_decrypt_rules("filter-closed-pipe-rules");
@@ -975,20 +1030,18 @@ fn filter_batch_survives_closed_output_pipes() {
     std::fs::create_dir_all(out_dir.join("d.json.gz")).unwrap();
     std::fs::write(in_dir.join("d.json.gz"), gzip_bytes(body)).unwrap();
     std::fs::write(in_dir.join("e.json.gz"), gzip_bytes(body)).unwrap();
+    let linked_dir = temp_path("filter-closed-pipe-linked");
+    std::fs::create_dir_all(&linked_dir).unwrap();
+    std::os::unix::fs::symlink(&linked_dir, in_dir.join("linked")).unwrap();
 
-    let closed = || {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        writer
-    };
     let status = std::process::Command::new(assert_cmd::cargo::cargo_bin("cloudtrail-rs"))
         .arg("filter")
         .arg(&in_dir)
         .arg(&out_dir)
         .arg("--rules")
         .arg(&rules_path)
-        .stdout(closed())
-        .stderr(closed())
+        .stdout(closed_pipe())
+        .stderr(closed_pipe())
         .status()
         .unwrap();
 
@@ -1006,6 +1059,7 @@ fn filter_batch_survives_closed_output_pipes() {
 
     std::fs::remove_file(&rules_path).unwrap();
     std::fs::remove_dir_all(&in_dir).unwrap();
+    std::fs::remove_dir_all(&linked_dir).unwrap();
     std::fs::remove_dir_all(&out_dir).unwrap();
 }
 

@@ -6,6 +6,7 @@
 //! filtering or validation: `validate`, `test`, `filter`, `validate-settings`.
 //! See `docs/cli.md`.
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -36,6 +37,16 @@ macro_rules! progress {
     ($stream:ident, $($arg:tt)*) => {{
         let _ = writeln!(std::io::$stream(), $($arg)*);
     }};
+}
+
+/// `println!` that ignores a closed pipe and returns any other write error.
+macro_rules! report {
+    ($($arg:tt)*) => {
+        match writeln!(std::io::stdout(), $($arg)*) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            written => written.context("failed to write to stdout")?,
+        }
+    };
 }
 
 /// Object metadata for every gzip object this CLI writes to S3, matching the
@@ -428,14 +439,15 @@ async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()
 
     let rule_count = rule_set.rules.len();
     let pattern_count: usize = rule_set.rules.iter().map(|r| r.matches.len()).sum();
-    println!("{rule_count} rules, {pattern_count} patterns compiled");
+    report!("{rule_count} rules, {pattern_count} patterns compiled");
 
     for &rule_idx in engine.always_rules() {
-        eprintln!("{}", explain_always_rule(&rule_set, rule_idx));
+        progress!(stderr, "{}", explain_always_rule(&rule_set, rule_idx));
     }
     for (rule_idx, rule) in rule_set.rules.iter().enumerate() {
         if rule_set.is_unanchored(rule_idx) {
-            eprintln!(
+            progress!(
+                stderr,
                 "warning: rule {:?} has only negated, absent or match-anything conditions: it may drop most records",
                 rule.name
             );
@@ -490,11 +502,11 @@ async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
         match engine.evaluate(record) {
             Decision::Keep => {
                 kept += 1;
-                println!("KEEP  record {}", i + 1);
+                report!("KEEP  record {}", i + 1);
             }
             Decision::Drop { rule_idx } => {
                 dropped += 1;
-                println!(
+                report!(
                     "DROP  record {} (rule: \"{}\")",
                     i + 1,
                     engine.rule_name(rule_idx)
@@ -511,7 +523,7 @@ async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
             n as f64 * 100.0 / total as f64
         }
     };
-    println!(
+    report!(
         "summary: {total} records, {kept} kept ({:.1}%), {dropped} dropped ({:.1}%)",
         pct(kept),
         pct(dropped)
@@ -555,9 +567,9 @@ fn collect_local(
         if kind.is_dir() {
             collect_local(root, &path, keys, out)?;
         } else if kind.is_symlink() && path.is_dir() {
-            eprintln!("skipping symlinked directory {path:?}");
+            progress!(stderr, "skipping symlinked directory {path:?}");
         } else if std::fs::metadata(&path).is_ok_and(|m| !m.is_file()) {
-            eprintln!("skipping non-regular file {path:?}");
+            progress!(stderr, "skipping non-regular file {path:?}");
         } else {
             let rel = path
                 .strip_prefix(root)
@@ -1271,7 +1283,10 @@ fn load_and_validate_settings(path: Option<&Path>) -> anyhow::Result<Settings> {
     };
     let names = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
     for name in Settings::unknown_env(names) {
-        eprintln!("warning: {name} is not a known setting and is ignored");
+        progress!(
+            stderr,
+            "warning: {name} is not a known setting and is ignored"
+        );
     }
     Ok(Settings::from_parts(bytes.as_deref(), &|key| {
         std::env::var(key).ok()
@@ -1280,69 +1295,69 @@ fn load_and_validate_settings(path: Option<&Path>) -> anyhow::Result<Settings> {
 
 fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
     let settings = load_and_validate_settings(path)?;
-    println!("settings OK");
-    println!(
+    report!("settings OK");
+    report!(
         "  processing.mode:                   {:?}",
         settings.processing.mode
     );
-    println!(
+    report!(
         "  processing.stream_threshold_bytes: {}",
         settings.processing.stream_threshold_bytes
     );
-    println!(
+    report!(
         "  processing.max_object_bytes:       {}",
         settings.processing.max_object_bytes
     );
-    println!(
+    report!(
         "  processing.multipart_part_bytes:   {}",
         settings.processing.multipart_part_bytes
     );
-    println!(
+    report!(
         "  processing.gzip_level:             {}",
         settings.processing.gzip_level
     );
-    println!(
+    report!(
         "  processing.object_concurrency:     {}",
         settings.processing.object_concurrency
     );
-    println!(
+    report!(
         "  processing.gzip_chunks:            {}",
         settings.processing.gzip_chunks
     );
-    println!(
+    report!(
         "  behavior.dry_run:                  {}",
         settings.behavior.dry_run
     );
-    println!(
+    report!(
         "  behavior.on_config_error:          {:?}",
         settings.behavior.on_config_error
     );
-    println!(
+    report!(
         "  behavior.on_parse_error:           {:?}",
         settings.behavior.on_parse_error
     );
-    println!(
+    report!(
         "  behavior.on_object_too_large:      {:?}",
         settings.behavior.on_object_too_large
     );
-    println!(
+    report!(
         "  destination.bucket:                {}",
         settings.destination.bucket
     );
-    println!(
+    report!(
         "  rules.uri:                         {}",
         settings.rules.uri
     );
-    println!(
+    report!(
         "  source.allowed_buckets:            {}",
         settings.source.allowed_buckets.join(", ")
     );
     let owner = |o: &Option<String>| o.clone().unwrap_or_else(|| "not checked".to_string());
-    println!(
+    report!(
         "  source.expected_bucket_owner:      {}",
         owner(&settings.source.expected_bucket_owner)
     );
-    println!(
+    report!(
         "  destination.expected_bucket_owner: {}",
         owner(&settings.destination.expected_bucket_owner)
     );
@@ -1357,7 +1372,7 @@ fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         }
         (None, None) => "not checked".to_string(),
     };
-    println!("  rules.expected_bucket_owner:       {rules_owner}");
+    report!("  rules.expected_bucket_owner:       {rules_owner}");
 
     Ok(())
 }

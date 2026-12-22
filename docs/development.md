@@ -154,6 +154,8 @@ Details:
 - **homebrew** — renders the CLI cask from the darwin archive and pushes it to `github.com/<owner>/homebrew-tap` (`brew install <owner>/tap/cloudtrail-rs`), using the `HOMEBREW_TAP_TOKEN` PAT since the default `GITHUB_TOKEN` can't push to another repo. Skipped unless `make is-latest` says the tag is the highest non-prerelease version, so neither an `-rc` nor a re-run of an older release moves the tap.
 - **Supply chain** — cosign keyless (needs `id-token: write`) for the checksums and the image manifests; `attest-build-provenance` for the archive artifacts; Trivy scans the base image content, and a blocking `cargo deny check advisories` in `setup` covers the Rust crates, which Trivy cannot see inside a static binary. To ship despite an advisory, add it to `ignore` in `deny.toml` with a reason.
 
+If a job fails after the GitHub Release is published, use **Re-run failed jobs**, never **Re-run all jobs**: published releases are immutable, so a full re-run fails in `release` and skips `homebrew`. If that has already happened, update the cask by hand from the published `checksums.txt`.
+
 Dry-run a release build locally before tagging (per target):
 
 ```sh
