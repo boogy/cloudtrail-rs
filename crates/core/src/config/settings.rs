@@ -330,10 +330,9 @@ impl KeyFilter {
     /// the rules document uses, so a pattern accepted here cannot be
     /// rejected there.
     pub fn compile(source: &Source) -> Result<Self, ConfigError> {
-        Ok(Self {
-            include: compile_key_regex(&source.include_key_regex, "source.include_key_regex")?,
-            exclude: compile_exclude_key_regex(source)?,
-        })
+        let include = compile_key_regex(&source.include_key_regex, "source.include_key_regex")?;
+        let exclude = compile_exclude_key_regex(&source.exclude_key_regex, &include)?;
+        Ok(Self { include, exclude })
     }
 
     /// Include wins nothing on its own: a key is in scope only when it
@@ -343,27 +342,47 @@ impl KeyFilter {
     }
 }
 
-/// Rejects a pattern that excludes every key, or every key the default include
-/// allows: nothing would be delivered, and every event would still be acknowledged.
-fn compile_exclude_key_regex(source: &Source) -> Result<Regex, ConfigError> {
+/// Keys as CloudTrail writes them: account and organization trails, with and
+/// without a prefix, sharing no account, region or date.
+const TRAIL_KEYS: [&str; 4] = [
+    "AWSLogs/123456789012/CloudTrail/us-east-1/2014/01/31/123456789012_CloudTrail_us-east-1_20140131T0005Z_a1B2c3D4e5F6g7H8.json.gz",
+    "AWSLogs/987654321098/CloudTrail/eu-west-1/2026/07/29/987654321098_CloudTrail_eu-west-1_20260729T0915Z_Z9y8X7w6V5u4T3s2.json.gz",
+    "AWSLogs/o-a1b2c3d4e5/456789012345/CloudTrail/ap-southeast-2/2035/12/08/456789012345_CloudTrail_ap-southeast-2_20351208T2350Z_QqWwEeRrTtYyUuIi.json.gz",
+    "trail-prefix/AWSLogs/012345678901/CloudTrail/us-gov-west-1/2029/10/17/012345678901_CloudTrail_us-gov-west-1_20291017T1430Z_m3N4b5V6c7X8z9L0.json.gz",
+];
+const NETWORK_ACTIVITY_KEY: &str = "AWSLogs/123456789012/CloudTrail-NetworkActivity/us-east-1/2026/07/29/123456789012_CloudTrail-NetworkActivity_us-east-1_20260729T0915Z_a1B2c3D4e5F6g7H8.json.gz";
+
+/// Rejects a pattern that excludes every key, or every CloudTrail log key when
+/// `include` allows them all: nothing would be delivered, and every event would
+/// still be acknowledged.
+fn compile_exclude_key_regex(pattern: &str, include: &Regex) -> Result<Regex, ConfigError> {
     const UNLIKELY_KEYS: [&str; 2] = ["\u{1}\u{1}\u{1}\u{1}", "\u{1}/\u{1}/\u{1}\u{1}"];
-    const UNLIKELY_LOG_KEYS: [&str; 2] = ["\u{1}\u{1}.json.gz", "\u{1}/\u{1}/\u{1}.json.gz"];
-    let pattern = &source.exclude_key_regex;
     let regex = compile_key_regex(pattern, "source.exclude_key_regex")?;
-    let matches_all = |keys: &[&str]| keys.iter().all(|key| regex.is_match(key));
-    if matches_all(&UNLIKELY_KEYS)
-        || (source.include_key_regex == default_include_key_regex()
-            && matches_all(&UNLIKELY_LOG_KEYS))
+    if UNLIKELY_KEYS.iter().all(|key| regex.is_match(key)) {
+        return Err(ConfigError::Parse(format!(
+            "source.exclude_key_regex {pattern:?} matches every key, so no object would be \
+             processed; to exclude nothing, use \"^$\""
+        )));
+    }
+    let in_scope = |key: &str| include.is_match(key) && !regex.is_match(key);
+    let mut probes = TRAIL_KEYS.iter().chain([&NETWORK_ACTIVITY_KEY]);
+    if TRAIL_KEYS.iter().all(|key| include.is_match(key))
+        && !probes.any(|key| in_scope(key) || in_scope(&key.replace(".json.gz", ".log.gz")))
     {
         return Err(ConfigError::Parse(format!(
-            "source.exclude_key_regex {pattern:?} matches every key in scope, so no object would \
-             be processed; to exclude nothing, use \"^$\""
+            "source.exclude_key_regex {pattern:?} matches every CloudTrail log key; to process \
+             other keys only, narrow source.include_key_regex"
         )));
     }
     Ok(regex)
 }
 
 fn compile_key_regex(pattern: &str, field: &str) -> Result<Regex, ConfigError> {
+    if pattern.trim() != pattern {
+        return Err(ConfigError::Parse(format!(
+            "{field} {pattern:?} starts or ends with whitespace"
+        )));
+    }
     RegexBuilder::new(pattern)
         .size_limit(REGEX_SIZE_LIMIT)
         .build()
@@ -1392,7 +1411,12 @@ mod tests {
     }
 
     fn key_filter(exclude: &str) -> Result<KeyFilter, ConfigError> {
+        key_filters(&default_include_key_regex(), exclude)
+    }
+
+    fn key_filters(include: &str, exclude: &str) -> Result<KeyFilter, ConfigError> {
         KeyFilter::compile(&Source {
+            include_key_regex: include.to_owned(),
             exclude_key_regex: exclude.to_owned(),
             ..Source::default()
         })
@@ -1410,9 +1434,61 @@ mod tests {
     }
 
     #[test]
-    fn rejects_an_exclude_key_regex_that_matches_every_key_the_default_include_allows() {
-        for pattern in [r"\.json\.gz$", r"\.gz$", r"\.json", "gz"] {
-            assert!(key_filter(pattern).is_err(), "{pattern:?} must be rejected");
+    fn rejects_an_exclude_key_regex_that_matches_every_trail_key_the_include_allows() {
+        let default = &default_include_key_regex();
+        for (include, exclude) in [
+            (default.as_str(), r"\.json\.gz$"),
+            (default, r"\.gz$"),
+            (default, "gz"),
+            (default, "/"),
+            (default, "/CloudTrail"),
+            (default, "AWSLogs/"),
+            (default, r"\w+\.json\.gz$"),
+            (default, r"/\d{12}/"),
+            (default, r"/\d{4}/\d{2}/\d{2}/"),
+            (r"json\.gz$", r"\.json\.gz$"),
+            (r"AWSLogs/.*\.json\.gz$", r"\.json\.gz$"),
+            (r"\.gz$", "/CloudTrail"),
+        ] {
+            let err = key_filters(include, exclude).err();
+            assert!(
+                err.is_some_and(|e| e.to_string().contains("exclude_key_regex")),
+                "{include:?} with {exclude:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_an_exclude_key_regex_that_leaves_some_included_keys() {
+        for (include, exclude) in [
+            (r"\.gz$", r"\.json\.gz$"),
+            ("/us-", "us-east-1"),
+            ("^normalized/", "AWSLogs/"),
+            (r"^[^/]+\.json\.gz$", "/"),
+        ] {
+            assert!(
+                key_filters(include, exclude).is_ok(),
+                "{include:?} with {exclude:?} must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_key_regex_padded_with_whitespace() {
+        for pattern in ["x\n", "x ", " x", "x\t"] {
+            for (include, exclude, field) in [
+                (pattern, "^$", "include_key_regex"),
+                (r"\.json\.gz$", pattern, "exclude_key_regex"),
+            ] {
+                let err = key_filters(include, exclude).err();
+                assert!(
+                    err.is_some_and(|e| {
+                        let e = e.to_string();
+                        e.contains(field) && e.contains("whitespace")
+                    }),
+                    "{field} {pattern:?} must be rejected"
+                );
+            }
         }
     }
 
@@ -1434,9 +1510,15 @@ mod tests {
         for pattern in [
             &default_exclude_key_regex(),
             "^$",
-            "/",
             "^[^/]+$",
             "us-east-1",
+            "/us-|/eu-",
+            "/2026/",
+            "/123456789012/",
+            "AWSLogs/o-",
+            r"AWSLogs/\d{12}/",
+            "/CloudTrail/",
+            "/CloudTrail-",
         ] {
             assert!(key_filter(pattern).is_ok(), "{pattern:?} must be accepted");
         }

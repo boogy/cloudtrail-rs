@@ -449,6 +449,45 @@ fn validate_settings_shows_what_decides_which_objects_are_processed() {
     }
 }
 
+#[test]
+fn validate_settings_without_a_path_reads_settings_uri() {
+    let settings = |name: &str, bucket: &str| {
+        let path = temp_path(name);
+        std::fs::write(
+            &path,
+            format!("version: 1\nsource:\n  allowed_buckets: [t]\nrules:\n  uri: file:///r.yaml\ndestination:\n  bucket: {bucket}\n"),
+        )
+        .unwrap();
+        path
+    };
+    let from_uri = settings("settings-uri.yaml", "uri-bucket");
+    let from_arg = settings("settings-arg.yaml", "arg-bucket");
+    let run = |uri: &str, path: Option<&std::path::Path>| {
+        let out = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .arg("validate-settings")
+            .args(path)
+            .env("SETTINGS_URI", uri)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let uri = format!("file://{}", from_uri.display());
+
+    let (ok, stdout) = run(&uri, None);
+    assert!(ok && stdout.contains("uri-bucket"), "{stdout}");
+    let (ok, stdout) = run(&uri, Some(&from_arg));
+    assert!(ok && stdout.contains("arg-bucket"), "{stdout}");
+    assert!(!run("file:///nonexistent/settings.yaml", None).0);
+    assert!(!run("s3://bucket/settings.yaml", None).0);
+
+    let _ = std::fs::remove_file(&from_uri);
+    let _ = std::fs::remove_file(&from_arg);
+}
+
 #[cfg(unix)]
 #[test]
 fn validate_settings_rejects_a_ct_value_that_is_not_utf8() {
@@ -523,6 +562,7 @@ fn filter_without_settings_refuses_ct_variables_it_would_ignore() {
         .unwrap()
         .args(["filter", "/nonexistent/in", "/nonexistent/out"])
         .args(["--rules", "/nonexistent/rules.yaml"])
+        .env("SETTINGS_URI", "file:///settings.yaml")
         .env("CT_SOURCE_BUCKETS", "trail-prod")
         .env("CT_DRY_RUN", "true")
         .assert();
@@ -532,7 +572,7 @@ fn filter_without_settings_refuses_ct_variables_it_would_ignore() {
     assert!(!output.status.success(), "stderr: {stderr}");
     assert!(
         stderr.contains(
-            "CT_DRY_RUN, CT_SOURCE_BUCKETS set, but CT_* variables apply only with --settings"
+            "CT_DRY_RUN, CT_SOURCE_BUCKETS, SETTINGS_URI set, but filter reads settings only from --settings"
         ),
         "stderr: {stderr}"
     );
