@@ -7,6 +7,8 @@
 //! See `docs/cli.md`.
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -709,6 +711,27 @@ fn single_dest_key(dst: &Location) -> anyhow::Result<String> {
     }
 }
 
+/// Identifies `key` for comparing source and destination objects: the canonical
+/// path or the S3 key. `None` when the two sides can never be the same object.
+fn same_store_id(src: &Location, dst: &Location, key: &str) -> Option<OsString> {
+    match (src, dst) {
+        (Location::S3 { bucket: sb, .. }, Location::S3 { bucket: db, .. }) => {
+            (sb == db).then(|| key.into())
+        }
+        (Location::Local(_), Location::Local(_)) => {
+            let path = Path::new(key);
+            std::fs::canonicalize(path)
+                .ok()
+                .or_else(|| {
+                    let parent = std::fs::canonicalize(path.parent()?).ok()?;
+                    Some(parent.join(path.file_name()?))
+                })
+                .map(PathBuf::into_os_string)
+        }
+        _ => None,
+    }
+}
+
 /// Everything a `filter` run needs to process one object, so the single-file and
 /// batch paths share one implementation that mirrors `Pipeline`'s per-object
 /// policy rather than approximating it.
@@ -718,6 +741,7 @@ struct Filterer {
     metrics: Metrics,
     src: Location,
     dst: Location,
+    sources: HashSet<OsString>,
     local: LocalObjectStore,
     s3: Option<S3ObjectStore>,
 }
@@ -730,34 +754,9 @@ impl Filterer {
         }
     }
 
-    /// Refuses to filter an object over itself — the CLI's analogue of
-    /// `CoreError::SelfTrigger`. Without it, `filter ./logs ./logs` rewrote a
-    /// directory of CloudTrail objects in place, unrecoverably.
-    ///
-    /// Local paths are compared canonically (the destination need not exist, so
-    /// its parent is canonicalized and the file name re-joined): `./logs/x.gz`
-    /// and `logs/x.gz` are the same file.
-    fn overwrites_source(&self, src_key: &str, dst_key: &str) -> bool {
-        match (&self.src, &self.dst) {
-            (Location::S3 { bucket: sb, .. }, Location::S3 { bucket: db, .. }) => {
-                sb == db && src_key == dst_key
-            }
-            (Location::Local(_), Location::Local(_)) => {
-                let canonical = |p: &Path| -> Option<PathBuf> {
-                    std::fs::canonicalize(p).ok().or_else(|| {
-                        let parent = std::fs::canonicalize(p.parent()?).ok()?;
-                        Some(parent.join(p.file_name()?))
-                    })
-                };
-                match (canonical(Path::new(src_key)), canonical(Path::new(dst_key))) {
-                    (Some(s), Some(d)) => s == d,
-                    _ => false,
-                }
-            }
-            // Different backends: a local path and an S3 key are never the
-            // same object.
-            _ => false,
-        }
+    /// Whether `dst_key` is a source object of this run, its own or one not read yet.
+    fn overwrites_source(&self, dst_key: &str) -> bool {
+        same_store_id(&self.src, &self.dst, dst_key).is_some_and(|id| self.sources.contains(&id))
     }
 
     /// Reads the source object with `processing.max_object_bytes` applied to the
@@ -808,10 +807,10 @@ impl Filterer {
         dst_key: &str,
         size: Option<u64>,
     ) -> anyhow::Result<ObjectOutcome> {
-        if !self.cfg.dry_run && self.overwrites_source(src_key, dst_key) {
+        if !self.cfg.dry_run && self.overwrites_source(dst_key) {
             anyhow::bail!(
-                "refusing to write {} over its own source: pick a destination that is not \
-                 the source",
+                "refusing to write {} over a source object: pick a destination that does not \
+                 overlap the source",
                 self.dst.display(dst_key)
             );
         }
@@ -1109,12 +1108,18 @@ async fn cmd_filter(
         None => None,
     };
 
+    let sources = objects
+        .iter()
+        .filter_map(|o| same_store_id(&src, &dst, &o.fetch))
+        .collect();
+
     let f = Filterer {
         engine,
         cfg,
         metrics: Metrics::default(),
         src,
         dst,
+        sources,
         local: LocalObjectStore,
         s3,
     };
@@ -1332,6 +1337,16 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s3_objects_collide_only_within_one_bucket() {
+        let loc = |s| Location::parse(s).unwrap();
+        let (src, same, other) = (loc("s3://b/n/"), loc("s3://b/n/sub/"), loc("s3://c/n/sub/"));
+        let key = "n/sub/f.json.gz";
+        assert_eq!(same_store_id(&src, &same, key), Some(key.into()));
+        assert_eq!(same_store_id(&src, &other, key), None);
+        assert_eq!(same_store_id(&src, &loc("/tmp"), key), None);
+    }
 
     #[tokio::test]
     async fn filter_settings_carry_the_expected_bucket_owners_to_s3() {

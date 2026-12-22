@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **`cli filter` refuses to overwrite any source object of the run**, not only the one being filtered. With overlapping source and destination (`filter logs logs/sub`), a source could be replaced before it was read, losing its records with exit code 0.
+- **A rule field path deeper than 128 segments is rejected at load.** No parsed record nests deeper, and an extreme path overflowed the stack when the ruleset was replaced.
+- **Docs:** restrict writes to the source bucket and version it (the current object is read, not the event's version); size the SQS batch, visibility timeout and DLQ, because a timeout retries the whole batch.
 - **A deleted and recreated SSM rules parameter is picked up by warm Lambdas.** Its version restarts at 1, so a container holding version 1 of the old parameter kept the old rules. The modification date is now part of the change check.
 - **BREAKING: settings validation rejects an `observability.namespace` CloudWatch refuses** (blank, over 255 characters, leading `:`, not printable ASCII) when `metrics` is `emf`. Every metric was dropped silently. Run `cloudtrail-rs validate-settings` before upgrading.
 - **`RuleDrops` is published for rules whose name is not printable ASCII.** CloudWatch refused the dimension value (an em dash was enough). Such characters are now escaped in the `Rule` dimension.

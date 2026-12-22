@@ -129,7 +129,7 @@ And one that was the inverse — a counter reporting work that did not happen:
 ## Known limitations
 
 - **No `FunctionName` dimension.** The aggregate line is published with an empty dimension set, so several functions sharing one `CT_METRICS_NAMESPACE` aggregate together. Give each deployed function its own `CT_METRICS_NAMESPACE` if you need to tell them apart.
-- **A panic emits nothing.** The binaries build with `panic = "abort"`; a panic skips the snapshot entirely. Alarm on the AWS `Errors` metric to cover that gap.
+- **A panic or a timeout emits nothing.** The snapshot is written once, at the end of the invocation, so both lose it, including the counts of objects already delivered. Alarm on the AWS `Errors` metric to cover that gap.
 - **`RuleDrops` is sparse.** Only rules that dropped at least one record this invocation produce a line, so a rule that stops firing goes to _no data_ rather than to zero. Alarm with "treat missing data as breaching" if you depend on a rule firing.
 
 ---
