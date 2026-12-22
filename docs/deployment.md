@@ -160,13 +160,18 @@ Add a lifecycle rule with `AbortIncompleteMultipartUpload` (for example, 1 day) 
 }
 ```
 
-**SSE-KMS buckets and `SecureString` parameters** — with a customer managed key, the role also needs, on that key:
+**SSE-KMS buckets and queues, and `SecureString` parameters** — with a customer managed key, the role also needs, on that key:
 
 | Key protects                     | Actions                                                            |
 | -------------------------------- | ------------------------------------------------------------------ |
 | Source or rules bucket           | `kms:Decrypt`                                                      |
 | Destination bucket               | `kms:GenerateDataKey`, `kms:Decrypt` (multipart uploads need both) |
 | Rules parameter (`SecureString`) | `kms:Decrypt`                                                      |
+| SQS queue (`lambda-sqs`)         | `kms:Decrypt`                                                      |
+
+Without `kms:Decrypt` on the queue's key, Lambda cannot read the messages: the function is never invoked and logs nothing. Alarm on `ApproximateAgeOfOldestMessage`.
+
+An SSE-KMS queue or SNS topic needs a customer managed key whose key policy lets the sender use `kms:GenerateDataKey` and `kms:Decrypt`: `s3.amazonaws.com` for S3 notifications, `sns.amazonaws.com` for SNS to SQS. The AWS managed keys `aws/sqs` and `aws/sns` cannot grant this.
 
 `file://` needs no IAM grant — it is a local path, used by the CLI and tests, never by a deployed Lambda.
 

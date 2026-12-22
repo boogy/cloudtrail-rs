@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **BREAKING: settings validation rejects a `source.include_key_regex` or `exclude_key_regex` that starts or ends with whitespace.** A trailing newline (a YAML `|` block) made the include match nothing, so every log was skipped.
 - **`validate-settings` without a path loads the file `SETTINGS_URI` names**, as the Lambdas do. It ignored the variable and could approve settings the Lambda would not use. `filter` without `--settings` now refuses `SETTINGS_URI`, as it does `CT_*`.
 - **Docs:** `s3:PutBucketNotification` on the source bucket can stop delivery in every topology, not only the S3 one.
+- **Docs:** the KMS permissions for an encrypted SQS queue or SNS topic are listed. Without them events are never delivered, and the function logs nothing.
 - **BREAKING: a `CT_*` or `SETTINGS_URI` value that is not valid UTF-8 is an error.** It was treated as unset, so a restriction could be missing without a message.
 - **An active `dry_run` is logged as a warning at cold start.** At `log_level: warn` nothing in the log said that no object is written.
 - **`validate-settings` prints the key filters, key prefix, missing and unrecognized object policies, partial batch failures and SQS body format.** The Lambda startup line shows the key filters.
