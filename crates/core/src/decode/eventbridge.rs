@@ -1,8 +1,9 @@
 //! Decodes S3 EventBridge notifications (feature `decode-eventbridge`).
 //!
 //! Only `detail-type: "Object Created"` carries an object worth copying; every
-//! other detail type decodes to an empty `Vec`, not an error. EventBridge keys
-//! are **not** form-urlencoded — never apply `s3.rs`'s
+//! other S3 notification decodes to an empty `Vec`. An `aws.s3` event of any
+//! other shape is an error, so a wrong rule never passes silently. EventBridge
+//! keys are **not** form-urlencoded — never apply `s3.rs`'s
 //! `decode_form_urlencoded_key` here (safety invariant 4).
 
 use crate::error::DecodeError;
@@ -179,6 +180,13 @@ mod tests {
             .replace("\"aws.s3\"", "\"custom.forger\"");
         assert!(forged.contains("custom.forger"));
         assert!(EventBridgeDecoder::new().decode(forged.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn an_s3_event_that_is_not_a_notification_is_a_decode_error() {
+        let api_call = br#"{"source":"aws.s3","detail-type":"AWS API Call via CloudTrail",
+          "detail":{"eventName":"PutObject","requestParameters":{"bucketName":"b","key":"k"}}}"#;
+        assert!(EventBridgeDecoder::new().decode(api_call).is_err());
     }
 
     #[test]
