@@ -32,7 +32,7 @@ Every SDK `Client` in this crate is built with `ring_http_client()`. Adapters ne
 
 ### Future risk of staying on ring
 
-Single-maintainer project, slower CVE turnaround, past stagnation; growing config drift as the ecosystem leans into `aws-lc-rs` (expect more `default-features` breakage like the IMDS panic). Mitigated by `deny.toml`: `unmaintained = "workspace"` (warn), `yanked = "deny"`.
+Single-maintainer project, slower CVE turnaround, past stagnation; growing config drift as the ecosystem leans into `aws-lc-rs` (expect more `default-features` breakage like the IMDS panic). `deny.toml` fails the build on a yanked or vulnerable `ring`, but not on an unmaintained one: `unmaintained = "workspace"` checks direct dependencies only, and `ring` is transitive (via `rustls`).
 
 **FIPS is the one-way door.** `aws-lc-rs` has a FIPS 140-3 validated mode; `ring` does not and cannot. A FIPS requirement (GovCloud / FedRAMP / regulated) forces `aws-lc-rs`. That single question decides the long-term choice.
 
