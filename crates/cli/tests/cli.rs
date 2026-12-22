@@ -1356,6 +1356,57 @@ fn filter_dry_run_reports_unrecognized_objects() {
     std::fs::remove_dir_all(&in_dir).unwrap();
 }
 
+fn assert_overlap_keeps_every_source(tag: &str, src: &str, dst: &str, files: [&str; 2]) {
+    let rules_path = drop_decrypt_rules(&format!("{tag}-rules"));
+    let dir = temp_path(tag);
+    let mut originals = Vec::new();
+    for name in files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body = format!(r#"{{"Records":[{{"eventName":"Put","id":"{name}"}}]}}"#);
+        std::fs::write(&path, gzip_bytes(body.as_bytes())).unwrap();
+        originals.push((path.clone(), std::fs::read(&path).unwrap()));
+    }
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(dir.join(src))
+        .arg(dir.join(dst))
+        .arg("--rules")
+        .arg(&rules_path)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(stderr.contains("over a source object"), "{stderr}");
+    for (path, before) in originals {
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{path:?} changed");
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn filter_into_a_subdirectory_of_the_source_keeps_every_source() {
+    assert_overlap_keeps_every_source(
+        "filter-overlap-down",
+        "",
+        "sub",
+        ["f.json.gz", "sub/f.json.gz"],
+    );
+}
+
+#[test]
+fn filter_into_a_parent_of_the_source_keeps_every_source() {
+    assert_overlap_keeps_every_source(
+        "filter-overlap-up",
+        "sub",
+        "",
+        ["sub/z.json.gz", "sub/sub/z.json.gz"],
+    );
+}
+
 /// Falsifiable: without the guard `filter ./logs ./logs` exits zero and the
 /// source objects on disk are the filtered ones.
 #[test]
@@ -1389,7 +1440,7 @@ fn filter_refuses_to_write_over_its_own_source() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("over its own source"),
+        stderr.contains("over a source object"),
         "the refusal must say why, got stderr: {stderr}"
     );
 

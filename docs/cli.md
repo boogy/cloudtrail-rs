@@ -96,7 +96,7 @@ Filters CloudTrail gzip objects through the exact same `buffer_run` / `stream_ru
 
 Output is always gzip-faithful `.json.gz` with the canonical `application/x-gzip` / `gzip` content-type and content-encoding. Objects where every record is dropped are **not written** ("zero empty writes") — neither locally nor to S3. Any S3-side `source`/`dest` needs AWS credentials resolved the normal SDK way (env, profile, instance role, …).
 
-`filter` **refuses to write an object over its own source** (`filter ./logs ./logs`, or an S3 source and destination that resolve to the same key) — the CLI's equivalent of the pipeline's self-trigger guard. Filtering in place destroys the original, and there is no undo for it. `behavior.dry_run` writes nothing, so it is exempt.
+`filter` **refuses to write over any source object of the run** (`filter ./logs ./logs`, or overlapping directories or S3 prefixes such as `filter ./logs ./logs/sub` when a destination name is also a source) — the CLI's equivalent of the pipeline's self-trigger guard. Filtering in place destroys the original, and there is no undo for it. `behavior.dry_run` writes nothing, so it is exempt.
 
 ### `--settings`: filter the way the deployment filters
 

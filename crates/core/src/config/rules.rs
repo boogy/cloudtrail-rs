@@ -10,6 +10,9 @@ use regex::RegexBuilder;
 
 use crate::error::ConfigError;
 
+/// serde_json's nesting limit: no parsed record is deeper.
+const MAX_PATH_SEGMENTS: usize = 128;
+
 /// Compiled-size ceiling for a single rule pattern, well below the `regex`
 /// crate's own 10 MiB default, so a pathological pattern is rejected at config
 /// load. `Engine::new` performs the real compile later and MUST use this same
@@ -237,13 +240,22 @@ impl RuleSet {
                 )));
             }
             for m in &rule.matches {
-                if major != 1 {
+                let path = if major == 1 {
+                    crate::filter::literal_path(&m.field)
+                } else {
                     crate::filter::parse_path(&m.field).map_err(|e| {
                         ConfigError::Parse(format!(
                             "rule {:?}: invalid field path {:?}: {e}",
                             rule.name, m.field
                         ))
-                    })?;
+                    })?
+                };
+                if path.segments.len() > MAX_PATH_SEGMENTS {
+                    return Err(ConfigError::Parse(format!(
+                        "rule {:?}: field path has {} segments, the maximum is {MAX_PATH_SEGMENTS}",
+                        rule.name,
+                        path.segments.len()
+                    )));
                 }
                 if let MatchOp::Regex(pattern) = &m.op {
                     if pattern.is_empty() {
@@ -462,6 +474,32 @@ rules:
         );
         let err = RuleSet::parse(yaml.as_bytes()).expect_err("oversized regex must be rejected");
         assert!(matches!(err, ConfigError::Parse(_)));
+    }
+
+    #[test]
+    fn a_field_path_deeper_than_any_record_is_rejected_in_both_schemas() {
+        let doc = |version: &str, key: &str, op: &str, field: &str| {
+            format!(
+                "version: {version}\nrules:\n  - name: R\n    matches:\n      - {key}: \"{field}\"\n        {op}: x\n"
+            )
+        };
+        let dots = |n: usize| vec!["a"; n].join(".");
+        let subscripts = |n: usize| format!("a{}", "[0]".repeat(n - 1));
+        for (version, key, op, field) in [
+            (
+                "1.0.0",
+                "field_name",
+                "regex",
+                &dots as &dyn Fn(usize) -> String,
+            ),
+            ("2.0.0", "field", "equals", &dots),
+            ("2.0.0", "field", "equals", &subscripts),
+        ] {
+            RuleSet::parse(doc(version, key, op, &field(128)).as_bytes()).expect("128 is allowed");
+            let err = RuleSet::parse(doc(version, key, op, &field(129)).as_bytes())
+                .expect_err("129 is too deep");
+            assert!(err.to_string().contains("129 segments"), "{err}");
+        }
     }
 
     #[test]
