@@ -30,6 +30,25 @@ fn log_level_filters_the_lambda_log() {
 }
 
 #[test]
+fn dry_run_is_reported_at_warn_level() {
+    let stdout = |dry_run| {
+        cold_start_stdout(
+            BIN,
+            &[
+                ("CT_DEST_BUCKET", "dest"),
+                ("CT_SOURCE_BUCKETS", "trail-bucket"),
+                ("CT_RULES_URI", "file:///nonexistent.yaml"),
+                ("CT_LOG_LEVEL", "warn"),
+                ("CT_DRY_RUN", dry_run),
+                ("AWS_REGION", "us-east-1"),
+            ],
+        )
+    };
+    assert!(stdout("true").contains("dry_run is on"));
+    assert!(!stdout("false").contains("dry_run is on"));
+}
+
+#[test]
 fn start_line_is_logged_even_when_settings_are_invalid() {
     assert!(cold_start_stdout(BIN, &[]).contains(START_LINE));
 }

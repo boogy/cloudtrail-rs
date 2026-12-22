@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::env::VarError;
 
 use regex::{Regex, RegexBuilder};
 
@@ -331,7 +332,7 @@ impl KeyFilter {
     pub fn compile(source: &Source) -> Result<Self, ConfigError> {
         Ok(Self {
             include: compile_key_regex(&source.include_key_regex, "source.include_key_regex")?,
-            exclude: compile_exclude_key_regex(&source.exclude_key_regex)?,
+            exclude: compile_exclude_key_regex(source)?,
         })
     }
 
@@ -342,15 +343,21 @@ impl KeyFilter {
     }
 }
 
-/// Rejects a pattern that excludes every key: nothing would be delivered, and
-/// every event would still be acknowledged.
-fn compile_exclude_key_regex(pattern: &str) -> Result<Regex, ConfigError> {
+/// Rejects a pattern that excludes every key, or every key the default include
+/// allows: nothing would be delivered, and every event would still be acknowledged.
+fn compile_exclude_key_regex(source: &Source) -> Result<Regex, ConfigError> {
     const UNLIKELY_KEYS: [&str; 2] = ["\u{1}\u{1}\u{1}\u{1}", "\u{1}/\u{1}/\u{1}\u{1}"];
+    const UNLIKELY_LOG_KEYS: [&str; 2] = ["\u{1}\u{1}.json.gz", "\u{1}/\u{1}/\u{1}.json.gz"];
+    let pattern = &source.exclude_key_regex;
     let regex = compile_key_regex(pattern, "source.exclude_key_regex")?;
-    if UNLIKELY_KEYS.iter().all(|key| regex.is_match(key)) {
+    let matches_all = |keys: &[&str]| keys.iter().all(|key| regex.is_match(key));
+    if matches_all(&UNLIKELY_KEYS)
+        || (source.include_key_regex == default_include_key_regex()
+            && matches_all(&UNLIKELY_LOG_KEYS))
+    {
         return Err(ConfigError::Parse(format!(
-            "source.exclude_key_regex {pattern:?} matches every key, so no object would be \
-             processed; to exclude nothing, use \"^$\""
+            "source.exclude_key_regex {pattern:?} matches every key in scope, so no object would \
+             be processed; to exclude nothing, use \"^$\""
         )));
     }
     Ok(regex)
@@ -876,9 +883,22 @@ impl Settings {
     pub async fn load() -> Result<Settings, ConfigError> {
         let bytes = match std::env::var("SETTINGS_URI") {
             Ok(uri) => Some(read_settings_uri(&uri)?),
-            Err(_) => None,
+            Err(VarError::NotPresent) => None,
+            Err(VarError::NotUnicode(_)) => return Err(not_unicode("SETTINGS_URI")),
         };
-        Self::from_parts(bytes.as_deref(), &|key| std::env::var(key).ok())
+        Self::from_process_env(bytes.as_deref())
+    }
+
+    /// [`Settings::from_parts`] over the process environment. A `CT_*` value
+    /// that is not valid UTF-8 is an error, never treated as unset.
+    pub fn from_process_env(bytes: Option<&[u8]>) -> Result<Settings, ConfigError> {
+        for (name, value) in std::env::vars_os() {
+            let name = name.to_string_lossy();
+            if name.starts_with("CT_") && value.to_str().is_none() {
+                return Err(not_unicode(&name));
+            }
+        }
+        Self::from_parts(bytes, &|key| std::env::var(key).ok())
     }
 
     /// Parse `bytes` (or built-in defaults when `None`), apply `env` overrides,
@@ -933,6 +953,8 @@ impl Settings {
     pub fn log_controls(&self) {
         tracing::info!(
             allowed_buckets = ?self.source.allowed_buckets,
+            include_key_regex = self.source.include_key_regex,
+            exclude_key_regex = self.source.exclude_key_regex,
             source_owner = ?self.source.expected_bucket_owner,
             destination_owner = ?self.destination.expected_bucket_owner,
             rules_owner = ?self.rules_owner(),
@@ -940,11 +962,18 @@ impl Settings {
             dry_run = self.behavior.dry_run,
             "effective controls"
         );
+        if self.behavior.dry_run {
+            tracing::warn!("dry_run is on: events are consumed and nothing is written");
+        }
         let names = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
         for name in Self::unknown_env(names) {
             tracing::warn!(name, "unknown CT_* variable ignored");
         }
     }
+}
+
+fn not_unicode(name: &str) -> ConfigError {
+    ConfigError::Parse(format!("{name} is not valid UTF-8"))
 }
 
 fn read_settings_uri(uri: &str) -> Result<Vec<u8>, ConfigError> {
@@ -1377,6 +1406,26 @@ mod tests {
                 err.is_some_and(|e| e.to_string().contains("exclude_key_regex")),
                 "{pattern:?} must be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn rejects_an_exclude_key_regex_that_matches_every_key_the_default_include_allows() {
+        for pattern in [r"\.json\.gz$", r"\.gz$", r"\.json", "gz"] {
+            assert!(key_filter(pattern).is_err(), "{pattern:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn accepts_excluding_json_gz_when_a_custom_include_allows_other_keys() {
+        for include in [r"\.gz$", r"\.(json|log)\.gz$"] {
+            let filter = KeyFilter::compile(&Source {
+                include_key_regex: include.to_owned(),
+                exclude_key_regex: r"\.json\.gz$".to_owned(),
+                ..Source::default()
+            })
+            .unwrap();
+            assert!(filter.allows("AWSLogs/x.log.gz"), "{include:?}");
         }
     }
 

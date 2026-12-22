@@ -167,7 +167,7 @@ jobs:
     name: Build darwin arm64 (CLI)
     # Only for `setup`'s version gate — this job needs none of its outputs.
     needs: setup
-    runs-on: macos-14
+    runs-on: macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -342,7 +342,7 @@ jobs:
   # ---------------------------------------------------------------------------
   images:
     name: Image ${{ matrix.module }}
-    needs: [setup, ci, build, scan]
+    needs: [setup, ci, build, scan, release]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **BREAKING: settings validation rejects a `source.exclude_key_regex` that matches every key the default include allows** (`\.json\.gz$`, `\.gz$`). Every log was skipped while its event was acknowledged.
+- **BREAKING: a `CT_*` or `SETTINGS_URI` value that is not valid UTF-8 is an error.** It was treated as unset, so a restriction could be missing without a message.
+- **An active `dry_run` is logged as a warning at cold start.** At `log_level: warn` nothing in the log said that no object is written.
+- **`validate-settings` prints the key filters, key prefix, missing and unrecognized object policies, partial batch failures and SQS body format.** The Lambda startup line shows the key filters.
+- **Container images are published only after the GitHub Release succeeds.** A failed release could still push images and move `latest`.
+- **The release builds the macOS CLI on `macos-26`.** GitHub retired `macos-14`, so the next release could not have completed.
+- **The PR labelling workflow runs on `pull_request`** instead of the privileged `pull_request_target`, which GitHub now blocks by default. Label fork PRs by hand.
 - **`cli filter` refuses to write two objects of a run to one local file.** On a case-insensitive disk, two S3 keys that differ only in case overwrote each other, and the run still reported both as written.
 - **BREAKING: settings validation rejects a `source.exclude_key_regex` that matches every key** (empty, `.*`, `foo|`). It skipped every object while its events were acknowledged, so no log was delivered and `validate-settings` reported OK. An empty `CT_SOURCE_EXCLUDE_KEY_REGEX` is now an error too. To exclude nothing, use `^$`.
 - **The example rules and docs snippets no longer drop events on values the caller chooses.** Several matched on `userAgent`, `roleSessionName` or `type: AssumedRole` alone, so stolen role credentials could hide by copying a string. They now also need a role ARN or a resource. **If you copied rules from `examples/` or `docs/rules.md`, compare them again**, and replace the placeholder account and role names.

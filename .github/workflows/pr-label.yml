@@ -4,15 +4,12 @@
 # lands in "Other Changes" — this closes that gap without anyone remembering to
 # click a label.
 #
-# Runs on pull_request_target because PRs from forks get a read-only token on
-# `pull_request`, which cannot label. That is only safe because this workflow
-# never checks out or executes PR code: it reads the title (through an env var,
-# never string-interpolated into the shell) and calls the labels API. Do not add
-# an actions/checkout of `github.event.pull_request.head` here.
+# Same-repo PRs only: fork PRs get a read-only token here, and GitHub blocks
+# pull_request_target on public repos by default. Label fork PRs by hand.
 name: PR label
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened]
 
 permissions:
@@ -26,6 +23,7 @@ concurrency:
 jobs:
   label:
     name: Label from title prefix
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Apply category label
