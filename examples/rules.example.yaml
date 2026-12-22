@@ -30,6 +30,10 @@
 # Failed calls, sign-ins and root activity are evidence: do not drop them.
 # Every rule has `errorCode` + `absent: true`, which keeps failed calls.
 # No rule can match root: each one excludes it or requires another identity.
+#
+# The caller chooses `userAgent`, `roleSessionName` and the session name in
+# `principalId`, so never drop on those alone. Rules here also need a role ARN
+# or a value AWS sets. REPLACE account 123456789012 and its role names with yours.
 
 # Configuration version (supports semantic versioning)
 version: 2.0.0
@@ -91,7 +95,7 @@ rules:
       - field: eventSource
         regex: "^eks\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
-        regex: "AWSServiceRoleForAmazonEKS$"
+        regex: "^arn:aws:iam::\\d{12}:role/aws-service-role/eks\\.amazonaws\\.com/AWSServiceRoleForAmazonEKS$"
       - field: errorCode
         absent: true
 
@@ -107,7 +111,7 @@ rules:
       - field: eventSource
         regex: "^sts\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
-        regex: "^arn:aws:iam::\\d{12}:role/(aws-service-role|service-role)/.*$"
+        regex: "^arn:aws:iam::\\d{12}:role/aws-service-role/.*$"
       - field: errorCode
         absent: true
 
@@ -120,6 +124,8 @@ rules:
         regex: "^(botocore-session-|aws-sdk-|terraform-)\\d+"
       - field: userIdentity.type
         regex: "^AssumedRole$"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/deploy-automation
       - field: errorCode
         absent: true
 
@@ -136,8 +142,8 @@ rules:
         regex: "^logs\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.type
         regex: "^Role$"
-      - field: userIdentity.sessionContext.sessionIssuer.principalId
-        regex: "^AROA.*:aws-lambda-.*$"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/api-handler-role
       - field: errorCode
         absent: true
 
@@ -147,7 +153,7 @@ rules:
       - field: eventSource
         regex: "^(cloudwatch|logs|ec2)\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
-        regex: "datadog-integration"
+        equals: arn:aws:iam::123456789012:role/datadog-integration
       - field: eventName
         regex: "^(Describe|List|Get).*$"
       - field: errorCode
@@ -276,8 +282,8 @@ rules:
         regex: "^(UpdateTable|DescribeTable|UpdateTimeToLive)$"
       - field: eventSource
         regex: "^dynamodb\\.amazonaws\\.com$"
-      - field: userIdentity.sessionContext.sessionIssuer.principalId
-        regex: "dynamodb-application-autoscaling"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        regex: "^arn:aws:iam::\\d{12}:role/aws-service-role/dynamodb\\.application-autoscaling\\.amazonaws\\.com/AWSServiceRoleForApplicationAutoScaling_DynamoDBTable$"
       - field: errorCode
         absent: true
 
@@ -293,10 +299,9 @@ rules:
       - field: eventSource
         regex: "^logs\\.amazonaws\\.com$"
       - field: requestParameters.logGroupName
-        regex: "/aws/vpc/flowlogs"
-      - field: userIdentity.type
-        equals: Root
-        negate: true
+        regex: "^/aws/vpc/flowlogs"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/vpc-flow-logs
       - field: errorCode
         absent: true
 
@@ -328,8 +333,8 @@ rules:
         regex: "^securityhub\\.amazonaws\\.com$"
       - field: userIdentity.type
         regex: "^AssumedRole$"
-      - field: userIdentity.sessionContext.sessionIssuer.principalId
-        regex: "aws-securityhub"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        regex: "^arn:aws:iam::\\d{12}:role/aws-service-role/securityhub\\.amazonaws\\.com/AWSServiceRoleForSecurityHub$"
       - field: errorCode
         absent: true
 
@@ -359,8 +364,8 @@ rules:
         regex: "^codebuild\\.amazonaws\\.com$"
       - field: eventName
         regex: "^(BatchGetBuilds|ListBuildsForProject)$"
-      - field: userIdentity.sessionContext.sessionIssuer.principalId
-        regex: "codebuild\\.amazonaws\\.com"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/service-role/codebuild-ci
       - field: errorCode
         absent: true
 
@@ -371,8 +376,8 @@ rules:
         regex: "^codepipeline\\.amazonaws\\.com$"
       - field: eventName
         regex: "^(GetPipelineExecution|GetPipelineState)$"
-      - field: userIdentity.type
-        regex: "^AssumedRole$"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/deploy-automation
       - field: errorCode
         absent: true
 
@@ -404,7 +409,7 @@ rules:
       - field: eventSource
         regex: "^sts\\.amazonaws\\.com$"
       - field: requestParameters.roleArn
-        regex: ".*:role/.*-eks-.*-irsa-.*"
+        regex: "^arn:aws:iam::\\d{12}:role/.*-eks-.*-irsa-.*"
       - field: userIdentity.type
         equals: Root
         negate: true
@@ -425,9 +430,8 @@ rules:
         regex: "^true$"
       - field: userAgent
         regex: "^(aws-cli|boto3|aws-sdk-go|aws-sdk-java).*$"
-      - field: userIdentity.type
-        equals: Root
-        negate: true
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/inventory-scanner
       - field: errorCode
         absent: true
 
@@ -438,7 +442,7 @@ rules:
         regex: "^cloudformation\\.amazonaws\\.com$"
       - field: eventName
         regex: "^(DetectStackDrift|DescribeStackDriftDetectionStatus)$"
-      - field: userIdentity.type
-        regex: "^AssumedRole$"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/deploy-automation
       - field: errorCode
         absent: true

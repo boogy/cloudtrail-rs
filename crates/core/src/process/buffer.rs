@@ -1,7 +1,7 @@
 //! Buffer-mode processing: decompress the whole object into memory, filter
 //! record-by-record, and gzip the survivors back out as one buffer.
 //!
-//! Zero re-serialization: `Records` is parsed into `Vec<&RawValue>`, so a
+//! Zero re-serialization: each `Records` element is read as a `&RawValue`, so a
 //! surviving record's original byte slice is what gets written out.
 
 use std::io::{Read, Write};
@@ -33,13 +33,132 @@ pub enum Outcome {
     Unrecognized,
 }
 
-/// The envelope read straight out of the decompressed bytes. Each `Records`
-/// element is captured as an unparsed span (`&RawValue`) so a survivor can be
-/// written back out byte-for-byte.
-#[derive(serde::Deserialize)]
-struct Envelope<'a> {
-    #[serde(rename = "Records", borrow)]
-    records: Vec<&'a RawValue>,
+/// Filters each `Records` element as it is parsed and appends survivors to `body`
+/// byte-for-byte: nothing is held per record, so memory follows the body size.
+struct RecordFilter<'e> {
+    engine: &'e Engine,
+    tally: RecordTally,
+    body: Vec<u8>,
+}
+
+impl RecordFilter<'_> {
+    fn filter(&mut self, text: &str) {
+        self.tally.record_in();
+        match self.engine.evaluate_raw(text) {
+            Ok(Decision::Drop { rule_idx }) => {
+                self.tally.drop_by_rule(rule_idx);
+                return;
+            }
+            Ok(Decision::Keep) => {}
+            // Reachable for a well-formed span: a lone UTF-16 surrogate escape
+            // fails full decode.
+            Err(_) => self.tally.parse_error(),
+        }
+        self.tally.keep();
+        self.body.extend_from_slice(if self.body.is_empty() {
+            ENVELOPE_OPEN
+        } else {
+            b","
+        });
+        self.body.extend_from_slice(text.as_bytes());
+    }
+}
+
+const ENVELOPE_OPEN: &[u8] = b"{\"Records\":[";
+const ENVELOPE_CLOSE: &[u8] = b"]}";
+
+struct EnvelopeVisitor<'f, 'e>(&'f mut RecordFilter<'e>);
+
+impl<'de> Visitor<'de> for EnvelopeVisitor<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an object with one `Records` array")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut seen_records = false;
+        while let Some(is_records) = map.next_key_seed(IsRecordsKey)? {
+            if !is_records {
+                map.next_value::<IgnoredAny>()?;
+            } else if seen_records {
+                return Err(de::Error::duplicate_field("Records"));
+            } else {
+                seen_records = true;
+                map.next_value_seed(RecordsSeed(&mut *self.0))?;
+            }
+        }
+        if seen_records {
+            Ok(())
+        } else {
+            Err(de::Error::missing_field("Records"))
+        }
+    }
+}
+
+struct IsRecordsKey;
+
+impl<'de> de::DeserializeSeed<'de> for IsRecordsKey {
+    type Value = bool;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<bool, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_identifier(self)
+    }
+}
+
+impl Visitor<'_> for IsRecordsKey {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an object key")
+    }
+
+    fn visit_str<E>(self, key: &str) -> Result<bool, E> {
+        Ok(key == "Records")
+    }
+}
+
+struct RecordsSeed<'f, 'e>(&'f mut RecordFilter<'e>);
+
+impl<'de> de::DeserializeSeed<'de> for RecordsSeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RecordsSeed<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an array")
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        while let Some(raw) = seq.next_element::<&RawValue>()? {
+            self.0.filter(raw.get());
+        }
+        Ok(())
+    }
+}
+
+fn filter_envelope(bytes: &[u8], filter: &mut RecordFilter<'_>) -> Result<(), serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    de.deserialize_map(EnvelopeVisitor(filter))?;
+    de.end()
 }
 
 /// DEFLATE cannot expand by more than 1032:1, so a hint above this is a lie the
@@ -217,8 +336,8 @@ impl<'de> de::DeserializeSeed<'de> for RecordsShape {
     }
 }
 
-/// Buffer-mode entry point: `MultiGzDecoder` → `Vec<&RawValue>` → evaluate →
-/// write surviving raw slices → gzip out as `Outcome::Written(Some(bytes))`.
+/// Buffer-mode entry point: `MultiGzDecoder` → each `&RawValue` → evaluate →
+/// append surviving raw slices → gzip out as `Outcome::Written(Some(bytes))`.
 /// `max_object_bytes` bounds the decompressed size; exceeding it is an `Err`.
 ///
 /// Publishes **no** metrics: the per-record counters come back in the
@@ -231,64 +350,30 @@ pub fn buffer_run(
 ) -> Result<(Outcome, RecordTally), CoreError> {
     let decompressed = decompress_capped(input, cfg.max_object_bytes)?;
 
-    let mut tally = RecordTally::default();
-
-    // A derived struct also deserializes from a JSON array; stream mode does not.
-    let is_object = decompressed.trim_ascii_start().first() == Some(&b'{');
-    let envelope = is_object
-        .then(|| serde_json::from_slice::<Envelope>(&decompressed).ok())
-        .flatten();
-    let records = match envelope {
-        Some(envelope) => envelope.records,
-        None => {
-            // Not the envelope: `Unrecognized` if stream mode would accept the
-            // bytes, an `Err` (retried via DLQ) otherwise.
-            return match check_shape(&decompressed) {
-                // An empty tally, not the records seen so far: there were
-                // none, and stream mode reports 0/0/0 for these same bytes.
-                Ok(_) => Ok((Outcome::Unrecognized, tally)),
-                Err(e) => Err(CoreError::Json(e.to_string())),
-            };
-        }
+    let mut filter = RecordFilter {
+        engine,
+        tally: RecordTally::default(),
+        body: Vec::with_capacity(decompressed.len() + ENVELOPE_OPEN.len() + ENVELOPE_CLOSE.len()),
     };
-
-    let mut survivors: Vec<&str> = Vec::with_capacity(records.len());
-    for raw in &records {
-        tally.record_in();
-        let text = raw.get();
-        match engine.evaluate_raw(text) {
-            Ok(Decision::Keep) => {
-                tally.keep();
-                survivors.push(text);
-            }
-            Ok(Decision::Drop { rule_idx }) => {
-                tally.drop_by_rule(rule_idx);
-            }
-            Err(_) => {
-                // Unparseable individual record: kept, only counted. Reachable
-                // even for a well-formed raw span — a lone UTF-16 surrogate
-                // escape captures as a span but fails full decode.
-                tally.parse_error();
-                tally.keep();
-                survivors.push(text);
-            }
-        }
+    if filter_envelope(&decompressed, &mut filter).is_err() {
+        // Not the envelope: `Unrecognized` if stream mode would accept the
+        // bytes, an `Err` (retried via DLQ) otherwise. The partial tally is
+        // discarded: stream mode reports 0/0/0 for these same bytes.
+        return match check_shape(&decompressed) {
+            Ok(()) => Ok((Outcome::Unrecognized, RecordTally::default())),
+            Err(e) => Err(CoreError::Json(e.to_string())),
+        };
     }
+    drop(decompressed);
 
-    if survivors.is_empty() {
+    let RecordFilter {
+        tally, mut body, ..
+    } = filter;
+    if body.is_empty() {
         // `kept` is 0, so `commit` derives `RecordsDropped == RecordsIn`.
         return Ok((Outcome::NothingKept, tally));
     }
-
-    let mut body = Vec::with_capacity(survivors.iter().map(|s| s.len() + 1).sum::<usize>() + 14);
-    body.extend_from_slice(b"{\"Records\":[");
-    for (i, s) in survivors.iter().enumerate() {
-        if i > 0 {
-            body.push(b',');
-        }
-        body.extend_from_slice(s.as_bytes());
-    }
-    body.extend_from_slice(b"]}");
+    body.extend_from_slice(ENVELOPE_CLOSE);
     let gzipped = gzip_compress_chunked(&body, cfg.gzip_level, cfg.gzip_chunks)?;
     Ok((Outcome::Written(Some(Bytes::from(gzipped))), tally))
 }
@@ -522,6 +607,27 @@ rules:
             matches!(outcome, Outcome::Unrecognized),
             "expected Unrecognized, got {outcome:?}"
         );
+    }
+
+    #[test]
+    fn records_already_filtered_are_not_counted_when_the_envelope_turns_out_wrong() {
+        for body in [
+            &br#"{"Records":[{"eventName":"Decrypt"}],"Records":[]}"#[..],
+            br#"{"Records":{"eventName":"Decrypt"}}"#,
+            br#"[[{"eventName":"Decrypt"}]]"#,
+        ] {
+            let (outcome, tally) = buffer_run(
+                &gzip_bytes(body),
+                &drop_decrypt_engine(),
+                &Processing::default(),
+            )
+            .expect("valid JSON must not be an error");
+            assert!(matches!(outcome, Outcome::Unrecognized));
+            assert_eq!(
+                format!("{tally:?}"),
+                format!("{:?}", RecordTally::default())
+            );
+        }
     }
 
     #[test]

@@ -142,17 +142,16 @@ fn example_ruleset_is_v2_and_uses_absent() {
 fn shipped_describe_rule_keeps_denied_and_drops_successful() {
     let engine = engine();
 
-    let successful = json!({
-        "eventName": "DescribeInstances",
-        "readOnly": true,
-        "userAgent": "aws-cli/2.15.0",
-    });
-    let denied = json!({
-        "eventName": "DescribeInstances",
-        "readOnly": true,
-        "userAgent": "aws-cli/2.15.0",
-        "errorCode": "AccessDenied",
-    });
+    let successful = with(
+        call(
+            "ec2.amazonaws.com",
+            "DescribeInstances",
+            "inventory-scanner",
+        ),
+        "/userAgent",
+        json!("aws-cli/2.15.0"),
+    );
+    let denied = with(successful.clone(), "/errorCode", json!("AccessDenied"));
 
     assert!(
         matches!(engine.evaluate(&successful), Decision::Drop { .. }),
@@ -213,6 +212,18 @@ fn assert_drops_noise_but_keeps_failures(rules: &str, cases: &[(&str, Value)]) -
             Decision::Keep,
             "{rule:?} drops a denied call"
         );
+        if needs_a_role(rules, rule) {
+            let other_role = with(
+                noise.clone(),
+                "/userIdentity/sessionContext/sessionIssuer/arn",
+                json!("arn:aws:iam::123456789012:role/unlisted"),
+            );
+            assert_eq!(
+                engine.evaluate_linear(&other_role),
+                Decision::Keep,
+                "{rule:?} drops the same call from an unlisted role"
+            );
+        }
     }
     engine
 }
@@ -248,6 +259,38 @@ fn keeps_root(rule: &Rule) -> bool {
     })
 }
 
+const ISSUER_ARN: &str = "userIdentity.sessionContext.sessionIssuer.arn";
+
+fn needs_a_role(rules: &str, name: &str) -> bool {
+    let rules = RuleSet::parse(rules.as_bytes()).expect("must parse").rules;
+    let rule = rules.iter().find(|r| r.name == name).expect("rule exists");
+    rule.matches
+        .iter()
+        .any(|m| m.field == ISSUER_ARN && !m.negate && !matches!(m.op, MatchOp::Absent(_)))
+}
+
+/// The caller picks its user agent and session name, so neither can be the
+/// only thing that separates noise from an attacker.
+fn has_a_scope_the_caller_cannot_choose(rule: &Rule) -> bool {
+    rule.matches.iter().any(|m| {
+        let prefix = match m.field.as_str() {
+            ISSUER_ARN | "requestParameters.roleArn" | "resources[0].ARN" => "arn:aws:",
+            "userIdentity.invokedBy"
+            | "sourceIPAddress"
+            | "userIdentity.accountId"
+            | "requestParameters.repositoryName"
+            | "resources[*].accountId" => "",
+            _ => return false,
+        };
+        match &m.op {
+            MatchOp::Regex(p) => !m.negate && p.starts_with(&format!("^{prefix}")),
+            MatchOp::Equals(v) => !m.negate && v.starts_with(prefix),
+            MatchOp::AnyOf(vs) => !m.negate && vs.iter().all(|v| v.starts_with(prefix)),
+            MatchOp::Absent(absent) => m.field == "userIdentity.invokedBy" && *absent == m.negate,
+        }
+    })
+}
+
 fn assert_every_rule_keeps_evidence(rules: &str) -> usize {
     let rules = RuleSet::parse(rules.as_bytes()).expect("must parse").rules;
     for rule in &rules {
@@ -257,18 +300,23 @@ fn assert_every_rule_keeps_evidence(rules: &str) -> usize {
             rule.name
         );
         assert!(keeps_root(rule), "{:?} could drop root activity", rule.name);
+        assert!(
+            has_a_scope_the_caller_cannot_choose(rule),
+            "{:?} matches on caller-chosen values alone",
+            rule.name
+        );
     }
     rules.len()
 }
 
 #[test]
-fn every_example_rule_keeps_failed_calls_and_root() {
+fn every_example_rule_keeps_evidence() {
     assert_every_rule_keeps_evidence(include_str!("../../../examples/rules.v2.example.yaml"));
     assert_every_rule_keeps_evidence(include_str!("fixtures/rules.example.yaml"));
 }
 
 #[test]
-fn every_v2_docs_rule_keeps_failed_calls_and_root() {
+fn every_v2_docs_rule_keeps_evidence() {
     for (docs, v1_rules) in [
         (include_str!("../../../docs/rules.md"), 1),
         (include_str!("../../../README.md"), 0),
@@ -295,12 +343,20 @@ fn v2_example_keeps_security_evidence() {
     let s3 = "s3.amazonaws.com";
     let kms = "kms.amazonaws.com";
     let sts = "sts.amazonaws.com";
-    let data_key = call(kms, "GenerateDataKey", "app");
-    let dynamodb = call("dynamodb.amazonaws.com", "GetItem", "app");
-    let invoke = call("lambda.amazonaws.com", "Invoke", "app");
-    let ecr = call("ecr.amazonaws.com", "BatchGetImage", "dev-app");
-    let describe = call("ec2.amazonaws.com", "DescribeInstances", "app");
-    let config = call("config.amazonaws.com", "PutEvaluations", "app");
+    let data_key = call(kms, "GenerateDataKey", "orders-api");
+    let dynamodb = call("dynamodb.amazonaws.com", "GetItem", "orders-api");
+    let invoke = call("lambda.amazonaws.com", "Invoke", "job-scheduler");
+    let ecr = with(
+        call("ecr.amazonaws.com", "BatchGetImage", "dev-app"),
+        "/requestParameters",
+        json!({"repositoryName": "base-images"}),
+    );
+    let describe = call(
+        "ec2.amazonaws.com",
+        "DescribeInstances",
+        "inventory-scanner",
+    );
+    let config = call("config.amazonaws.com", "PutEvaluations", "config-rules");
     let web_identity = with(
         call(sts, "AssumeRoleWithWebIdentity", "app"),
         "/requestParameters",
@@ -310,11 +366,15 @@ fn v2_example_keeps_security_evidence() {
         ("KMS data-key operations", data_key.clone()),
         (
             "Routine S3 object reads by internal tooling",
-            call(s3, "GetObject", "app"),
+            call(s3, "GetObject", "internal-tooling"),
         ),
         (
             "SSM parameter reads by Lambda",
-            call("ssm.amazonaws.com", "GetParameter", "service-role/app"),
+            call(
+                "ssm.amazonaws.com",
+                "GetParameter",
+                "service-role/config-reader-app",
+            ),
         ),
         (
             "Successful read-only describes from automation",
@@ -350,7 +410,10 @@ fn v2_example_keeps_security_evidence() {
             "Sandbox assume-role with no KMS resource involved",
             web_identity.clone(),
         ),
-        ("Tag lookups", call(s3, "ListTagsForResource", "app")),
+        (
+            "Tag lookups",
+            call(s3, "ListTagsForResource", "inventory-scanner"),
+        ),
     ];
     let engine = assert_drops_noise_but_keeps_failures(
         include_str!("../../../examples/rules.v2.example.yaml"),
@@ -417,6 +480,14 @@ fn v2_example_keeps_security_evidence() {
         ),
         ("root DynamoDB read", as_root(dynamodb)),
         ("root invoke", as_root(invoke)),
+        (
+            "pull of another repository",
+            with(
+                ecr.clone(),
+                "/requestParameters/repositoryName",
+                json!("payments"),
+            ),
+        ),
         ("root ECR pull", as_root(ecr)),
         ("root describe", as_root(describe)),
         (
@@ -440,7 +511,11 @@ fn v2_example_keeps_security_evidence() {
 fn shipped_example_keeps_security_evidence() {
     let sts = "sts.amazonaws.com";
     let describe = with(
-        call("cloudtrail.amazonaws.com", "DescribeTrails", "app"),
+        call(
+            "cloudtrail.amazonaws.com",
+            "DescribeTrails",
+            "inventory-scanner",
+        ),
         "/userAgent",
         json!("aws-cli/2.15.0"),
     );
@@ -456,12 +531,12 @@ fn shipped_example_keeps_security_evidence() {
     let cases = [
         (
             "Service Role STS Operations",
-            call(sts, "AssumeRole", "service-role/app"),
+            call(sts, "AssumeRole", "aws-service-role/x.amazonaws.com/X"),
         ),
         (
             "IAM Session Renewals",
             with(
-                call(sts, "AssumeRole", "app"),
+                call(sts, "AssumeRole", "deploy-automation"),
                 "/requestParameters",
                 json!({"roleSessionName": "botocore-session-1"}),
             ),
@@ -484,6 +559,67 @@ fn shipped_example_keeps_security_evidence() {
             ),
         ),
         ("Automated Tool Describe Operations", describe.clone()),
+        (
+            "Lambda CloudWatch Logs",
+            call("logs.amazonaws.com", "PutLogEvents", "api-handler-role"),
+        ),
+        (
+            "VPC Flow Logs",
+            with(
+                call("logs.amazonaws.com", "PutLogEvents", "vpc-flow-logs"),
+                "/requestParameters",
+                json!({"logGroupName": "/aws/vpc/flowlogs"}),
+            ),
+        ),
+        (
+            "EKS Describe Operations",
+            call(
+                "eks.amazonaws.com",
+                "DescribeCluster",
+                "aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
+            ),
+        ),
+        (
+            "DynamoDB Auto Scaling",
+            call(
+                "dynamodb.amazonaws.com",
+                "UpdateTable",
+                "aws-service-role/dynamodb.application-autoscaling.amazonaws.com/\
+                 AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+            ),
+        ),
+        (
+            "Security Hub Findings Collection",
+            call(
+                "securityhub.amazonaws.com",
+                "GetFindings",
+                "aws-service-role/securityhub.amazonaws.com/AWSServiceRoleForSecurityHub",
+            ),
+        ),
+        (
+            "CodeBuild Operations",
+            call(
+                "codebuild.amazonaws.com",
+                "BatchGetBuilds",
+                "service-role/codebuild-ci",
+            ),
+        ),
+        (
+            "CodePipeline Executions",
+            call(
+                "codepipeline.amazonaws.com",
+                "GetPipelineState",
+                "deploy-automation",
+            ),
+        ),
+        (
+            "CloudFormation Drift Detection",
+            call(
+                "cloudformation.amazonaws.com",
+                "DetectStackDrift",
+                "deploy-automation",
+            ),
+        ),
     ];
     let engine =
         assert_drops_noise_but_keeps_failures(include_str!("fixtures/rules.example.yaml"), &cases);
@@ -548,7 +684,12 @@ fn indexed_agrees_with_linear_when_an_any_event_source_rule_shares_anothers_buck
         "eventSource": "sts.amazonaws.com",
         "eventName": "AssumeRole",
         "requestParameters": {"roleSessionName": "botocore-session-12345"},
-        "userIdentity": {"type": "AssumedRole"}
+        "userIdentity": {
+            "type": "AssumedRole",
+            "sessionContext": {"sessionIssuer": {
+                "arn": "arn:aws:iam::123456789012:role/deploy-automation"
+            }}
+        }
     });
     let text = record.to_string();
     let linear = engine.evaluate_linear(&record);

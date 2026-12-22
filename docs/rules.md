@@ -71,11 +71,10 @@ rules:
         regex: "^Describe.*$"
       - field: readOnly
         equals: "true"
-      - field: userAgent
-        any_of: ["aws-cli", "boto3"]
-      - field: userIdentity.type
-        equals: Root
-        negate: true
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        any_of:
+          - arn:aws:iam::123456789012:role/inventory-scanner
+          - arn:aws:iam::123456789012:role/deploy-automation
       - field: errorCode
         absent: true
       - field: resources[*].ARN
@@ -143,9 +142,8 @@ Extraction is **conservative**: a rule is only skipped when the index can prove 
       regex: "kms.amazonaws.com"
     - field: readOnly
       equals: "true"
-    - field: userIdentity.type
-      equals: Root
-      negate: true
+    - field: userIdentity.sessionContext.sessionIssuer.arn
+      equals: arn:aws:iam::123456789012:role/inventory-scanner
     - field: errorCode
       absent: true
 
@@ -156,9 +154,8 @@ Extraction is **conservative**: a rule is only skipped when the index can prove 
       regex: "^kms\\.amazonaws\\.com$"
     - field: readOnly
       equals: "true"
-    - field: userIdentity.type
-      equals: Root
-      negate: true
+    - field: userIdentity.sessionContext.sessionIssuer.arn
+      equals: arn:aws:iam::123456789012:role/inventory-scanner
     - field: errorCode
       absent: true
 
@@ -169,9 +166,8 @@ Extraction is **conservative**: a rule is only skipped when the index can prove 
       regex: "^(cloudwatch|logs|ec2)\\.amazonaws\\.com$"
     - field: readOnly
       equals: "true"
-    - field: userIdentity.type
-      equals: Root
-      negate: true
+    - field: userIdentity.sessionContext.sessionIssuer.arn
+      equals: arn:aws:iam::123456789012:role/inventory-scanner
     - field: errorCode
       absent: true
 
@@ -182,9 +178,8 @@ Extraction is **conservative**: a rule is only skipped when the index can prove 
       equals: kms.amazonaws.com
     - field: eventName
       any_of: ["Decrypt", "GenerateDataKey"]
-    - field: userIdentity.type
-      equals: Root
-      negate: true
+    - field: userIdentity.sessionContext.sessionIssuer.arn
+      equals: arn:aws:iam::123456789012:role/inventory-scanner
     - field: errorCode
       absent: true
 
@@ -193,9 +188,8 @@ Extraction is **conservative**: a rule is only skipped when the index can prove 
   matches:
     - field: eventName
       equals: ListTagsForResource
-    - field: userIdentity.type
-      equals: Root
-      negate: true
+    - field: userIdentity.sessionContext.sessionIssuer.arn
+      equals: arn:aws:iam::123456789012:role/inventory-scanner
     - field: errorCode
       absent: true
 ```
@@ -214,6 +208,8 @@ Every rule here is an **exclusion**. Matching means "this event is noise, discar
 So the records you pay most for are the ones you are keeping — the interesting ones you are not filtering. You cannot short-circuit them by writing better rules; you can only stop them from reaching rules in the first place, which is what the index does. That makes index coverage the primary lever, and everything else secondary.
 
 One correctness caution before optimizing: a broader rule drops more, and a rule that over-matches silently destroys audit evidence. Verify with [`cloudtrail-rs test`](cli.md#test-rules-samplejsongz) against a real sample before shipping a rule written for speed.
+
+Scope every rule to something the caller cannot choose: a role ARN (`userIdentity.sessionContext.sessionIssuer.arn`), a resource, or a value AWS sets (`userIdentity.invokedBy`, a service name in `sourceIPAddress`). `userAgent`, `requestParameters.roleSessionName` and the session name in `userIdentity.principalId` are free text: a rule that relies on them alone lets anyone hide by copying the value. `userIdentity.type: AssumedRole` is not a scope either, because stolen role credentials have it too.
 
 Keep the evidence: end a rule with `errorCode` + `absent: true` so failed calls survive, restrict broad rules to `readOnly` calls, and do not match root. Never drop `ConsoleLogin`: a failed sign-in has no `errorCode`, only `responseElements.ConsoleLogin: Failure`, so the `errorCode` guard does not keep it.
 
@@ -257,7 +253,7 @@ matches:
 
 ## Validating a ruleset
 
-[`cloudtrail-rs validate <rules-uri>`](cli.md#validate-uri) compiles the ruleset, prints rule/pattern counts, and warns about every rule that landed in `always` — that warning is your lever to get the speedup back. It also warns about any rule whose conditions are all negated or `absent`: such a rule matches, and drops, nearly every record. By default it exits non-zero only on an actual config error (bad YAML, invalid semver, unresolvable regex, duplicate rule name, empty `matches`), which is the minimum CI should gate on.
+[`cloudtrail-rs validate <rules-uri>`](cli.md#validate-uri) compiles the ruleset, prints rule/pattern counts, and warns about every rule that landed in `always` — that warning is your lever to get the speedup back. It also warns about any rule whose conditions are all negated, `absent` or match-anything regexes (`.*`, `\w+`): such a rule matches, and drops, nearly every record. By default it exits non-zero only on an actual config error (bad YAML, invalid semver, unresolvable regex, duplicate rule name, empty `matches`), which is the minimum CI should gate on.
 
 Pass `--max-unindexed <PERCENT>` to also fail when too large a fraction of the ruleset landed in `always`, so a ruleset that silently loses its index fails CI instead of quietly getting slower.
 

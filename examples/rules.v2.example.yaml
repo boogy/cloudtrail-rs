@@ -16,6 +16,10 @@
 #   has `errorCode` + `absent: true`, which keeps failed API calls. That does
 #   NOT work for `ConsoleLogin`: a failed sign-in has no `errorCode`, only
 #   `responseElements.ConsoleLogin: Failure`. Do not drop `ConsoleLogin`.
+#   Stolen role credentials look like `type: AssumedRole` too, so name the role
+#   or resource. The caller chooses `userAgent`, `roleSessionName` and the
+#   session name in `principalId`: never drop on those alone.
+#   REPLACE account 123456789012 and its role and repository names with yours.
 #
 # WHAT A CONDITION LOOKS LIKE
 #   - field:  a dotted path, with optional `[N]` / `[*]` array subscripts
@@ -88,8 +92,10 @@ rules:
           - GenerateDataKeyWithoutPlaintext
           - Encrypt
           - ReEncrypt
-      - field: userIdentity.type
-        any_of: [AssumedRole, AWSService]
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        any_of:
+          - arn:aws:iam::123456789012:role/orders-api
+          - arn:aws:iam::123456789012:role/billing-api
       - field: errorCode
         absent: true
 
@@ -101,8 +107,8 @@ rules:
         any_of: [s3.amazonaws.com, s3-outposts.amazonaws.com]
       - field: eventName
         any_of: [GetObject, HeadObject, ListObjects, ListObjectsV2]
-      - field: userIdentity.type
-        equals: AssumedRole
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/internal-tooling
       - field: errorCode
         absent: true
 
@@ -119,9 +125,8 @@ rules:
         regex: "^logs\\.amazonaws\\.com$"
       - field: eventName
         regex: "^(CreateLogStream|PutLogEvents|DescribeLogStreams)$"
-      - field: userIdentity.type
-        equals: Root
-        negate: true
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        regex: "^arn:aws:iam::123456789012:role/app-[a-z0-9-]+$"
       - field: errorCode
         absent: true
 
@@ -136,7 +141,7 @@ rules:
       - field: eventName
         regex: "^GetParameters?$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
-        regex: "^arn:aws:iam::\\d{12}:role/service-role/.*$"
+        regex: "^arn:aws:iam::123456789012:role/service-role/config-reader-[a-z0-9-]+$"
       - field: errorCode
         absent: true
 
@@ -152,8 +157,8 @@ rules:
         equals: ec2.amazonaws.com
       - field: eventName
         regex: "^Describe[A-Za-z]+$"
-      - field: userIdentity.type
-        equals: AssumedRole
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/inventory-scanner
       - field: readOnly
         equals: "true" # JSON `true` compares as the string "true"
       - field: errorCode
@@ -185,8 +190,8 @@ rules:
         equals: dynamodb.amazonaws.com
       - field: eventName
         any_of: [GetItem, BatchGetItem, Query, Scan]
-      - field: userIdentity.type
-        equals: AssumedRole
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/orders-api
       - field: errorCode
         absent: true
       - field: userAgent
@@ -203,6 +208,8 @@ rules:
       - field: userIdentity.type
         any_of: [Root, IAMUser]
         negate: true
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/job-scheduler
       - field: errorCode
         absent: true
 
@@ -217,6 +224,8 @@ rules:
         equals: ecr.amazonaws.com
       - field: eventName
         any_of: [GetDownloadUrlForLayer, BatchGetImage]
+      - field: requestParameters.repositoryName
+        equals: base-images
       - field: userIdentity.sessionContext.sessionIssuer.arn
         regex: "^arn:aws:iam::\\d{12}:role/prod-.*$"
         negate: true
@@ -237,6 +246,8 @@ rules:
       - field: userIdentity.sessionContext.sessionIssuer.userName
         absent: true
         negate: true
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/config-rules
       - field: errorCode
         absent: true
 
@@ -251,6 +262,8 @@ rules:
         equals: Role
       - field: userIdentity.sessionContext.attributes.mfaAuthenticated
         equals: "false"
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        regex: "^arn:aws:iam::\\d{12}:role/aws-service-role/.*$"
       - field: userIdentity.invokedBy
         regex: "^[a-z0-9.-]+\\.amazonaws\\.com$"
       - field: readOnly
@@ -347,9 +360,8 @@ rules:
         equals: DescribeTargetHealth
       - field: userAgent # only reached when both above matched
         regex: "^aws-sdk-go/1\\.[0-9]+\\.[0-9]+ .*$"
-      - field: userIdentity.type
-        equals: Root
-        negate: true
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/lb-controller
       - field: errorCode
         absent: true
 
@@ -363,8 +375,7 @@ rules:
     matches:
       - field: eventName
         equals: ListTagsForResource
-      - field: userIdentity.type
-        equals: Root
-        negate: true
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/inventory-scanner
       - field: errorCode
         absent: true

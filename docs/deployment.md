@@ -186,10 +186,19 @@ The CLI's `filter`/`validate` S3 and SSM paths need the same actions above (an `
 
 ## Protect the rules and the function configuration
 
-Whoever can change the rules can suppress audit records, within one config TTL. Treat these as security controls, restrict them to your deployment role, and alert on their use:
+Whoever can change the rules can suppress audit records, within one config TTL. Whoever can change the function or its trigger can stop delivery, and a function that is never invoked logs no error and emits no metric. Treat these as security controls, restrict them to your deployment role, and alert on their use:
 
 - **Rules source:** `ssm:PutParameter` / `ssm:DeleteParameter` on the rules parameter, or `s3:PutObject` / `s3:DeleteObject` on the rules object. Enable versioning on that bucket.
-- **Function:** `lambda:UpdateFunctionConfiguration` and `lambda:UpdateFunctionCode`. The environment can repoint `CT_RULES_URI` or `CT_DEST_BUCKET`, or set `CT_DRY_RUN=true`, which stops all delivery.
+- **Function:** `lambda:UpdateFunctionConfiguration` and `lambda:UpdateFunctionCode`. The environment can repoint `CT_RULES_URI` or `CT_DEST_BUCKET`, or set `CT_DRY_RUN=true`, which stops all delivery. Also `lambda:DeleteFunction`, `lambda:PutFunctionConcurrency` (0 stops every invocation), `lambda:RemovePermission`, `lambda:PutFunctionEventInvokeConfig` and, if you use an alias, `lambda:UpdateAlias`.
+- **Trigger:**
+  - SQS: `lambda:UpdateEventSourceMapping` (can disable the mapping or remove `ReportBatchItemFailures`), `lambda:DeleteEventSourceMapping`, `sqs:PurgeQueue`, `sqs:DeleteQueue`, `sqs:SetQueueAttributes`.
+  - S3: `s3:PutBucketNotification` on the source bucket.
+  - SNS: `sns:Unsubscribe`, `sns:SetSubscriptionAttributes`, `sns:DeleteTopic`, `sns:SetTopicAttributes`.
+  - EventBridge: `events:DisableRule`, `events:DeleteRule`, `events:PutRule`, `events:RemoveTargets`.
+- **Execution role and keys:** changes to the role's policies, and `kms:DisableKey` / `kms:ScheduleKeyDeletion` on any key the function needs.
+- **Destination bucket:** `s3:PutBucketPolicy`, `s3:PutLifecycleConfiguration`, `s3:DeleteBucket`.
+
+CloudTrail can record a Lambda call with a version suffix (`UpdateFunctionConfiguration20150331v2`), so match these names by prefix in alerts. Also alarm when no object has been processed for longer than your normal quiet period: it catches a stopped trigger whatever the cause.
 
 The function's own role needs only the read actions above for its rules. Alert from the unfiltered trail, not from this tool's output, so that no rule can hide the change.
 
