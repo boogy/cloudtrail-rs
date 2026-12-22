@@ -119,8 +119,8 @@ enum Command {
     /// is caught pre-deploy. Prints the effective settings; exits non-zero with
     /// the error on failure.
     ValidateSettings {
-        /// Local settings YAML file. Omit to validate built-in defaults
-        /// (plus any `CT_*` env overrides) — a valid env-only deployment.
+        /// Local settings YAML file. Omit to validate what a Lambda with this
+        /// environment would load: `SETTINGS_URI`, if set, plus `CT_*`.
         path: Option<PathBuf>,
     },
 }
@@ -208,25 +208,25 @@ struct FilterConfig {
 impl FilterConfig {
     /// `Some(path)` runs the document through the production
     /// `Settings::from_parts` validation; `None` is built-in defaults, refused
-    /// while any `CT_*` variable is set, since none of them would apply.
+    /// while `SETTINGS_URI` or any `CT_*` variable is set, since none would apply.
     fn resolve(path: Option<&Path>) -> anyhow::Result<Self> {
         if path.is_none() {
             let mut set: Vec<String> = std::env::vars_os()
                 .filter_map(|(k, _)| k.into_string().ok())
-                .filter(|k| k.starts_with("CT_"))
+                .filter(|k| k.starts_with("CT_") || k == "SETTINGS_URI")
                 .collect();
             if !set.is_empty() {
                 set.sort();
                 anyhow::bail!(
-                    "{} set, but CT_* variables apply only with --settings; \
-                     pass --settings or unset them",
+                    "{} set, but filter reads settings only from --settings, with CT_* \
+                     overrides; pass --settings or unset them",
                     set.join(", ")
                 );
             }
         }
         let (source, processing, behavior, dest_owner, rules_owner) = match path {
             Some(p) => {
-                let s = load_and_validate_settings(Some(p))?;
+                let s = load_and_validate_settings(p)?;
                 (
                     s.source,
                     s.processing,
@@ -1298,14 +1298,14 @@ async fn cmd_filter(
     Ok(())
 }
 
-/// Loads `path` (or built-in defaults) and runs it through `Settings::from_parts`
-/// with the process environment as the override source — the identical path
-/// `Settings::load()` takes in production, never a CLI-side reimplementation.
-fn load_and_validate_settings(path: Option<&Path>) -> anyhow::Result<Settings> {
-    let bytes = match path {
-        Some(p) => Some(std::fs::read(p).with_context(|| format!("failed to read {p:?}"))?),
-        None => None,
-    };
+/// Runs `path` through the validation `Settings::load()` applies in production.
+fn load_and_validate_settings(path: &Path) -> anyhow::Result<Settings> {
+    let bytes = std::fs::read(path).with_context(|| format!("failed to read {path:?}"))?;
+    warn_unknown_env();
+    Ok(Settings::from_process_env(Some(&bytes))?)
+}
+
+fn warn_unknown_env() {
     let names = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
     for name in Settings::unknown_env(names) {
         progress!(
@@ -1313,11 +1313,16 @@ fn load_and_validate_settings(path: Option<&Path>) -> anyhow::Result<Settings> {
             "warning: {name} is not a known setting and is ignored"
         );
     }
-    Ok(Settings::from_process_env(bytes.as_deref())?)
 }
 
-fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
-    let settings = load_and_validate_settings(path)?;
+async fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
+    let settings = match path {
+        Some(p) => load_and_validate_settings(p)?,
+        None => {
+            warn_unknown_env();
+            Settings::load().await?
+        }
+    };
     report!("settings OK");
     report!(
         "  processing.mode:                   {:?}",
@@ -1441,7 +1446,7 @@ async fn main() -> anyhow::Result<()> {
             rules,
             settings,
         } => cmd_filter(&source, &dest, &rules, settings.as_deref()).await,
-        Command::ValidateSettings { path } => cmd_validate_settings(path.as_deref()),
+        Command::ValidateSettings { path } => cmd_validate_settings(path.as_deref()).await,
     };
 
     if let Err(e) = result {

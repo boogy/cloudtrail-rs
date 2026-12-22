@@ -2654,7 +2654,7 @@ rules:
     }
 
     #[tokio::test]
-    async fn dry_run_reports_unrecognized_objects() {
+    async fn dry_run_counts_an_unrecognized_object_even_when_the_policy_is_error() {
         let store = Arc::new(InMemoryStore::new());
         store.seed(
             "src-bucket",
@@ -2673,6 +2673,7 @@ rules:
         let settings = Settings {
             behavior: Behavior {
                 dry_run: true,
+                on_unrecognized_object: OnUnrecognizedObject::Error,
                 ..Behavior::default()
             },
             ..base_settings()

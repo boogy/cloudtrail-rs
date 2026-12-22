@@ -191,9 +191,9 @@ Whoever can change the rules can suppress audit records, within one config TTL. 
 - **Rules source:** `ssm:PutParameter` / `ssm:DeleteParameter` on the rules parameter, or `s3:PutObject` / `s3:DeleteObject` on the rules object. Enable versioning on that bucket.
 - **Function:** `lambda:UpdateFunctionConfiguration` and `lambda:UpdateFunctionCode`. The environment can repoint `CT_RULES_URI` or `CT_DEST_BUCKET`, or set `CT_DRY_RUN=true`, which stops all delivery. Also `lambda:DeleteFunction`, `lambda:PutFunctionConcurrency` (0 stops every invocation), `lambda:RemovePermission`, `lambda:PutFunctionEventInvokeConfig` and, if you use an alias, `lambda:UpdateAlias`.
 - **Trigger:**
+  - Every topology: `s3:PutBucketNotification` on the source bucket. It holds the SNS, SQS, Lambda and EventBridge delivery settings, so replacing it stops any of them.
   - SQS: `lambda:UpdateEventSourceMapping` (can disable the mapping or remove `ReportBatchItemFailures`), `lambda:DeleteEventSourceMapping`, `sqs:PurgeQueue`, `sqs:DeleteQueue`, `sqs:SetQueueAttributes`.
-  - S3: `s3:PutBucketNotification` on the source bucket.
-  - SNS: `sns:Unsubscribe`, `sns:SetSubscriptionAttributes`, `sns:DeleteTopic`, `sns:SetTopicAttributes`.
+  - SNS (also when it feeds SQS): `sns:Unsubscribe`, `sns:SetSubscriptionAttributes`, `sns:DeleteTopic`, `sns:SetTopicAttributes`.
   - EventBridge: `events:DisableRule`, `events:DeleteRule`, `events:PutRule`, `events:RemoveTargets`.
 - **Execution role and keys:** changes to the role's policies, and `kms:DisableKey` / `kms:ScheduleKeyDeletion` on any key the function needs.
 - **Destination bucket:** `s3:PutBucketPolicy`, `s3:PutLifecycleConfiguration`, `s3:DeleteBucket`.

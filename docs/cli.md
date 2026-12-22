@@ -47,7 +47,7 @@ echo $?   # 1
 
 `validate` covers the _rules_ document; this covers the _settings_ document. It runs the file through the exact same `Settings::from_parts` the four Lambda binaries run at cold start — including every [validation constraint](configuration.md#validation-constraints) — so a value that would otherwise panic mid-invocation is caught before it ships. Because the release profile sets `panic = "abort"`, such a value is not a bad object, it is a poison pill: the process dies on every invocation until the DLQ or the retention window absorbs the backlog.
 
-`path` is optional. Omit it to validate the built-in defaults plus whatever `CT_*` overrides are in the environment — the env-only deployment case, and a way to sanity-check a deployment's real environment before it goes live.
+`path` is optional. Omit it to check a deployment's real environment before it goes live: it loads the file `SETTINGS_URI` names, if set, plus the `CT_*` overrides, exactly as a Lambda does. A path wins over `SETTINGS_URI`; use one when the file is not at the same place on your machine.
 
 ```sh
 cloudtrail-rs validate-settings examples/settings.example.yaml
@@ -109,7 +109,7 @@ It also **refuses to write two objects of one run to the same local file**, whic
 
 ### `--settings`: filter the way the deployment filters
 
-Pass the deployment's settings document and a backfill selects and processes exactly the objects production would. Without it, built-in defaults apply, and `filter` refuses to run while any `CT_*` variable is set, since none of them would take effect. Honoured:
+Pass the deployment's settings document and a backfill selects and processes exactly the objects production would. Without it, built-in defaults apply, and `filter` refuses to run while `SETTINGS_URI` or any `CT_*` variable is set, since none of them would take effect. Honoured:
 
 | Setting                                            | Effect on `filter`                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
