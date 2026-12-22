@@ -789,7 +789,7 @@ impl Document {
         // pre-deploy validation. Discarded; this is validation only.
         KeyFilter::compile(&self.source)?;
 
-        // Fix A (F3): flate2's rust_backend panics on a gzip level above 9
+        // flate2's rust_backend panics on a gzip level above 9
         // (`gzip_level` is `u32`, so a negative value is already impossible).
         if self.processing.gzip_level > MAX_GZIP_LEVEL {
             return Err(ConfigError::Parse(format!(

@@ -91,7 +91,7 @@ impl Projection {
 /// Walk `json` once against `projection`, capturing only the scalars its paths
 /// name. Returns one slot per path id.
 ///
-/// Errors exactly when `serde_json::from_str::<Value>` would: a skipped subtree
+/// Errors exactly when `serde_json::from_str::<LiteralValue>` would: a skipped subtree
 /// is walked and discarded via [`Skip`], which decodes string escapes rather
 /// than skipping past them structurally the way `IgnoredAny` does.
 pub(crate) fn project<'a>(

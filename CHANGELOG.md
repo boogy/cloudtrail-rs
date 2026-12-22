@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Four example rules that could never match now do.** They looked for a session or service name in `sessionIssuer.principalId`, which holds only the role's ID.
 - **Buffer mode no longer allocates per record.** An object made of millions of tiny records took many times its decompressed size in memory. Memory now follows the decompressed size.
 - **`validate` warns about more match-anything regexes** (`\w+`, `^[A-Za-z0-9]+$`, `.{9,}`).
+- **A rule with `[*]` no longer changes how the other rules read a record.** With one in the ruleset, a record containing the object key `$serde_json::private::RawValue` had that key's text parsed as JSON, so a rule could drop a record that lacks the field, or keep one it should drop.
+- **Stream mode makes no multipart calls when it does not need them.** Output shorter than one part is a single `PutObject`; an object whose records are all dropped sends nothing. Both used to create an upload first.
+- **Docs:** never set `destination.bucket` to an access point alias of a source bucket: the self-trigger guard cannot recognize it.
 - **Docs:** the list of permissions to restrict and alert on now covers what stops delivery without an error: triggers, concurrency, queues, topics, keys and the destination bucket.
 - **An ignored advisory that no longer applies fails `cargo deny`**, and the stale `h2` exception is removed.
 - **The example rules and the v2 snippets in the docs and README no longer drop security evidence.** Copied as they were, they dropped failed and root console sign-ins, denied `AssumeRole` calls, `PutConfigRule`, root activity, and in two snippets every KMS call. **If you copied rules from `examples/`, `docs/rules.md` or `README.md`, compare them with the new versions.** A failed `ConsoleLogin` has no `errorCode`, so `errorCode` + `absent: true` does not keep it.
