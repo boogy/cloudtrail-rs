@@ -56,7 +56,7 @@ Two profiles in root `Cargo.toml`: `release` (lean, CI smoke — proves static-m
 
 **Cost of the current choice:** we're on the non-default path (both the AWS SDK and rustls 0.23+ default to `aws-lc-rs`), so we carry the `http_client.rs` workaround and the `default-features = false` dance permanently, and each SDK upgrade is a place that can re-break (e.g. the IMDS-panic fix documented in that module).
 
-**Future risk of staying on ring:** single-maintainer project with slower CVE turnaround; growing config drift as the ecosystem leans into `aws-lc-rs`. `deny.toml` mitigates via `unmaintained = "workspace"` (warn) and `yanked = "deny"`.
+**Future risk of staying on ring:** single-maintainer project with slower CVE turnaround; growing config drift as the ecosystem leans into `aws-lc-rs`. `deny.toml` fails the build on a yanked or vulnerable `ring`, but not on an unmaintained one: `unmaintained = "workspace"` checks direct dependencies only, and `ring` is transitive (via `rustls`).
 
 **The one-way door — FIPS.** `aws-lc-rs` has a FIPS 140-3 validated mode; `ring` does not and cannot. If FIPS (GovCloud / FedRAMP / regulated) becomes a requirement, we are forced onto `aws-lc-rs`. That is the decisive question.
 
