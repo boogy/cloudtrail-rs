@@ -201,6 +201,13 @@ impl ObjectStore for S3ObjectStore {
         mut body: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
         meta: PutMeta,
     ) -> Result<(), StoreError> {
+        // Read before creating the upload: a body that fails or fits in one part
+        // needs no multipart calls, and multipart cannot express 0 bytes.
+        let first = self.read_part(body.as_mut()).await?;
+        if first.len() < self.multipart_part_bytes {
+            return self.put(b, k, Bytes::from(first), meta).await;
+        }
+
         let created = self
             .client
             .create_multipart_upload()
@@ -219,21 +226,16 @@ impl ObjectStore for S3ObjectStore {
         // Any failure past this point — including one surfaced by `body`
         // itself, or by CompleteMultipartUpload — must abort the upload so
         // no billable orphan parts remain.
-        let parts = match self.upload_parts(b, k, upload_id, body.as_mut()).await {
+        let parts = match self
+            .upload_parts(b, k, upload_id, first, body.as_mut())
+            .await
+        {
             Ok(parts) => parts,
             Err(e) => {
                 self.abort_upload(b, k, upload_id).await;
                 return Err(e);
             }
         };
-
-        // Multipart cannot express a 0-byte object: CompleteMultipartUpload
-        // rejects a zero-part upload. Fail-open copies of an empty source
-        // object reach here, so it must still be created.
-        if parts.is_empty() {
-            self.abort_upload(b, k, upload_id).await;
-            return self.put(b, k, Bytes::new(), meta).await;
-        }
 
         let result = self
             .client
@@ -285,38 +287,43 @@ impl S3ObjectStore {
         }
     }
 
-    /// Reads `body` in `multipart_part_bytes`-sized chunks, uploading each as
-    /// a part. Returns the completed parts in order, ready for
-    /// `CompleteMultipartUpload`. Empty for an empty body — see `put_stream`.
+    /// Reads up to `multipart_part_bytes`; a shorter result means end of body.
+    async fn read_part(
+        &self,
+        body: &mut (dyn tokio::io::AsyncRead + Send + Unpin),
+    ) -> Result<Vec<u8>, StoreError> {
+        let mut buf = vec![0u8; self.multipart_part_bytes];
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            let n = body
+                .read(&mut buf[filled..])
+                .await
+                .map_err(|e| StoreError::Backend(format!("reading upload body: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        buf.truncate(filled);
+        Ok(buf)
+    }
+
+    /// Uploads `first`, then the rest of `body`, one part at a time. Returns the
+    /// completed parts in order, ready for `CompleteMultipartUpload`.
     async fn upload_parts(
         &self,
         b: &str,
         k: &str,
         upload_id: &str,
+        first: Vec<u8>,
         body: &mut (dyn tokio::io::AsyncRead + Send + Unpin),
     ) -> Result<Vec<CompletedPart>, StoreError> {
-        let part_size = self.multipart_part_bytes;
         let mut parts = Vec::new();
         let mut part_number: i32 = 1;
+        let mut buf = first;
 
-        loop {
-            let mut buf = vec![0u8; part_size];
-            let mut filled = 0usize;
-            while filled < part_size {
-                let n = body
-                    .read(&mut buf[filled..])
-                    .await
-                    .map_err(|e| StoreError::Backend(format!("reading upload body: {e}")))?;
-                if n == 0 {
-                    break;
-                }
-                filled += n;
-            }
-            if filled == 0 {
-                break;
-            }
-            buf.truncate(filled);
-
+        while !buf.is_empty() {
+            let is_last = buf.len() < self.multipart_part_bytes;
             let out = self
                 .client
                 .upload_part()
@@ -341,10 +348,11 @@ impl S3ObjectStore {
                     .build(),
             );
 
-            part_number += 1;
-            if filled < part_size {
+            if is_last {
                 break;
             }
+            part_number += 1;
+            buf = self.read_part(body).await?;
         }
 
         Ok(parts)
@@ -728,43 +736,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_stream_writes_an_empty_body_as_a_zero_byte_put_object() {
-        use aws_sdk_s3::operation::abort_multipart_upload::AbortMultipartUploadOutput;
+    async fn put_stream_writes_a_body_shorter_than_one_part_with_a_single_put() {
+        use aws_sdk_s3::operation::put_object::PutObjectOutput;
+
+        for content in ["", "abc"] {
+            let put_rule = mock!(Client::put_object)
+                .match_requests(move |r| {
+                    r.bucket() == Some("b")
+                        && r.key() == Some("k")
+                        && r.content_type() == Some("application/x-gzip")
+                        && r.content_encoding() == Some("gzip")
+                        && r.body().bytes() == Some(content.as_bytes())
+                })
+                .then_output(|| PutObjectOutput::builder().build());
+            let client = mock_client!(aws_sdk_s3, RuleMode::Sequential, &[&put_rule]);
+            let store = S3ObjectStore::from_client(client).with_multipart_part_bytes(4);
+            let meta = PutMeta {
+                content_type: "application/x-gzip",
+                content_encoding: "gzip",
+            };
+            let body = Box::new(BytesReader::new(content.as_bytes()));
+
+            store.put_stream("b", "k", body, meta).await.unwrap();
+
+            assert_eq!(put_rule.num_calls(), 1, "{content:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn put_stream_sends_nothing_when_the_reader_fails_within_the_first_part() {
         use aws_sdk_s3::operation::create_multipart_upload::CreateMultipartUploadOutput;
         use aws_sdk_s3::operation::put_object::PutObjectOutput;
 
-        let create_rule = mock!(Client::create_multipart_upload).then_output(|| {
-            CreateMultipartUploadOutput::builder()
-                .upload_id("up1")
-                .build()
-        });
-        let abort_rule = mock!(Client::abort_multipart_upload)
-            .match_requests(|r| r.upload_id() == Some("up1"))
-            .then_output(|| AbortMultipartUploadOutput::builder().build());
-        let put_rule = mock!(Client::put_object)
-            .match_requests(|r| {
-                r.bucket() == Some("b")
-                    && r.key() == Some("k")
-                    && r.content_type() == Some("application/x-gzip")
-                    && r.content_encoding() == Some("gzip")
-            })
-            .then_output(|| PutObjectOutput::builder().build());
-        let client = mock_client!(
-            aws_sdk_s3,
-            RuleMode::Sequential,
-            &[&create_rule, &abort_rule, &put_rule]
-        );
-        let store = S3ObjectStore::from_client(client).with_multipart_part_bytes(4);
-        let meta = PutMeta {
-            content_type: "application/x-gzip",
-            content_encoding: "gzip",
-        };
-        let body = Box::new(BytesReader::new(Vec::new()));
+        for first_chunk in [None, Some(b"ab".to_vec())] {
+            let create_rule = mock!(Client::create_multipart_upload)
+                .then_output(|| CreateMultipartUploadOutput::builder().build());
+            let put_rule =
+                mock!(Client::put_object).then_output(|| PutObjectOutput::builder().build());
+            let client = mock_client!(aws_sdk_s3, RuleMode::MatchAny, &[&create_rule, &put_rule]);
+            let store = S3ObjectStore::from_client(client).with_multipart_part_bytes(4);
+            let meta = PutMeta {
+                content_type: "application/x-gzip",
+                content_encoding: "gzip",
+            };
 
-        store.put_stream("b", "k", body, meta).await.unwrap();
+            let err = store
+                .put_stream("b", "k", Box::new(FailingReader { first_chunk }), meta)
+                .await
+                .unwrap_err();
 
-        assert_eq!(put_rule.num_calls(), 1);
-        assert_eq!(abort_rule.num_calls(), 1);
+            assert!(matches!(err, StoreError::Backend(msg) if msg.contains("reading upload body")));
+            assert_eq!(create_rule.num_calls() + put_rule.num_calls(), 0);
+        }
     }
 
     #[derive(Debug, Clone, Default)]
@@ -830,7 +853,7 @@ mod tests {
         assert_eq!(last(), upload_timeouts().read_timeout());
 
         store
-            .upload_parts("b", "k", "id", &mut &b"x"[..])
+            .upload_parts("b", "k", "id", b"x".to_vec(), &mut &b""[..])
             .await
             .unwrap_err();
         assert_eq!(last(), upload_timeouts().read_timeout());

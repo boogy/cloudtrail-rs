@@ -163,7 +163,7 @@ flowchart TD
 ```
 
 - **buffer** — reads the whole object into memory and decompresses it. Guarded by `CT_MAX_OBJECT_BYTES` (128 MiB default) on both sides: the fetch stops one byte past the cap, and the decompressed body is capped again. Used by the CLI's `filter`/`test` as well.
-- **stream** — constant memory; writes the destination with S3 multipart uploads of `CT_MULTIPART_PART_BYTES` (8 MiB default) each.
+- **stream** — constant memory; writes the destination with S3 multipart uploads of `CT_MULTIPART_PART_BYTES` (8 MiB default) each, or one `PutObject` if the output is shorter than one part.
 
 ### What an object costs
 
@@ -192,7 +192,7 @@ The mode an object takes is decided by its **size**, which has nothing to do wit
 
 - **Nothing is published until the object's fate is decided.** Buffer mode gets this for free — it classifies the whole object before touching a counter. Stream mode has to defer: record counters are tallied locally and committed as one unit only once the object has succeeded, because a failed object is re-driven and re-evaluated whole.
 - **Integrity is verified before the output commits.** `Deserializer::end()` runs before the stream is reported finished, so a truncated gzip trailer or a second concatenated envelope fails the object instead of committing a short one. Decompression is always `MultiGzDecoder`, never `GzDecoder`.
-- **A stream-mode failure aborts the upload by failing the reader.** The error is sent into the output channel, so `put_stream`'s body reader errors, and the adapter issues `AbortMultipartUpload` rather than `CompleteMultipartUpload`. Dropping the channel instead would look like a clean EOF and commit a truncated object — which is why no error path may simply return.
+- **A stream-mode failure aborts the upload by failing the reader.** The error is sent into the output channel, so `put_stream`'s body reader errors, and the adapter never completes the write: it sends nothing if the first part was not yet full, otherwise `AbortMultipartUpload`. Dropping the channel instead would look like a clean EOF and commit a truncated object — which is why no error path may simply return.
 
 ## Cold start and init-once
 

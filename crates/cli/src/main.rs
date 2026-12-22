@@ -24,7 +24,7 @@ use cloudtrail_rs_core::config::{
     Processing, ProcessingMode, RuleSet, Settings, Source,
 };
 use cloudtrail_rs_core::error::{CoreError, StoreError};
-use cloudtrail_rs_core::filter::{Decision, Engine};
+use cloudtrail_rs_core::filter::{Decision, Engine, LiteralValue};
 use cloudtrail_rs_core::metrics::Metrics;
 use cloudtrail_rs_core::model::PutMeta;
 use cloudtrail_rs_core::ports::{ConfigSource, ObjectStore};
@@ -455,13 +455,13 @@ async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()
     Ok(())
 }
 
-/// The envelope a decompressed CloudTrail sample must have. Plain `Vec<Value>`
+/// The envelope a decompressed CloudTrail sample must have. Parsed values
 /// rather than `buffer_run`'s `RawValue`: `test` reports records individually
 /// and never re-emits them verbatim.
 #[derive(serde::Deserialize)]
 struct Sample {
     #[serde(rename = "Records")]
-    records: Vec<serde_json::Value>,
+    records: Vec<LiteralValue>,
 }
 
 async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
@@ -479,7 +479,7 @@ async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
 
     let mut kept = 0usize;
     let mut dropped = 0usize;
-    for (i, record) in sample.records.iter().enumerate() {
+    for (i, LiteralValue(record)) in sample.records.iter().enumerate() {
         match engine.evaluate(record) {
             Decision::Keep => {
                 kept += 1;

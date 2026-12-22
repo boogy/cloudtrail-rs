@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use crate::config::rules::{MatchOp, REGEX_SIZE_LIMIT, RuleSet};
 use crate::error::ConfigError;
 use crate::filter::index::{RuleIndex, RuleKeys, extract_literals};
+use crate::filter::literal::LiteralValue;
 use crate::filter::path::{Path, Segment, literal_path, parse_path, visit_values};
 use crate::filter::project::{Projection, project};
 use crate::filter::resolve;
@@ -300,14 +301,14 @@ impl Engine {
 
     /// Evaluate a record from its raw JSON bytes, parsing only the fields the
     /// ruleset references. Returns `Err` exactly when
-    /// `serde_json::from_str::<Value>` would.
+    /// `serde_json::from_str::<LiteralValue>` would.
     ///
     /// Falls back to a full parse when any rule uses a `[*]` path: projection
     /// captures only the first element that yields a scalar, which is not the
     /// existential semantics `visit_values` implements.
     pub fn evaluate_raw(&self, record: &str) -> Result<Decision, serde_json::Error> {
         if self.projection.has_wildcard() {
-            let value: Value = serde_json::from_str(record)?;
+            let LiteralValue(value) = serde_json::from_str(record)?;
             return Ok(self.evaluate(&value));
         }
         let slots = project(record, &self.projection)?;
@@ -374,6 +375,47 @@ rules:
             Decision::Drop { rule_idx: 0 }
         );
         assert_eq!(engine.evaluate(&record), Decision::Drop { rule_idx: 0 });
+    }
+
+    #[test]
+    fn a_wildcard_rule_does_not_change_how_serde_private_keys_are_read() {
+        let rule = r#"
+version: 2.0.0
+rules:
+  - name: Nested
+    matches:
+      - field: eventName
+        equals: X
+      - field: a.b
+        equals: evil
+"#;
+        let wildcard = r#"
+  - name: Unrelated
+    matches:
+      - field: zz[*]
+        equals: never
+"#;
+        let build = |yaml: &str| Engine::new(RuleSet::parse(yaml.as_bytes()).unwrap()).unwrap();
+        let projected = build(rule);
+        let full_parse = build(&format!("{}{wildcard}", rule.trim_end()));
+        let cases = [
+            (
+                r#"{"eventName":"X","a":{"$serde_json::private::RawValue":"{\"b\":\"evil\"}"}}"#,
+                Decision::Keep,
+            ),
+            (
+                r#"{"eventName":"X","a":{"\u0024serde_json::private::RawValue":"{\"b\":\"evil\"}"}}"#,
+                Decision::Keep,
+            ),
+            (
+                r#"{"eventName":"X","a":{"b":"evil"},"p":{"$serde_json::private::RawValue":1}}"#,
+                Decision::Drop { rule_idx: 0 },
+            ),
+        ];
+        for (record, want) in cases {
+            assert_eq!(projected.evaluate_raw(record).unwrap(), want, "{record}");
+            assert_eq!(full_parse.evaluate_raw(record).unwrap(), want, "{record}");
+        }
     }
 
     #[test]
