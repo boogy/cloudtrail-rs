@@ -963,6 +963,53 @@ fn filter_batch_continues_past_a_failure_and_exits_nonzero() {
 }
 
 #[test]
+fn filter_batch_survives_closed_output_pipes() {
+    let rules_path = drop_decrypt_rules("filter-closed-pipe-rules");
+    let in_dir = temp_path("filter-closed-pipe-in");
+    let out_dir = temp_path("filter-closed-pipe-out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    let body = br#"{"Records":[{"eventName":"ConsoleLogin"},{"eventName":"Decrypt"}]}"#;
+    std::fs::write(in_dir.join("a.json.gz"), gzip_bytes(body)).unwrap();
+    std::fs::write(in_dir.join("b-corrupt.json.gz"), b"this is not gzip").unwrap();
+    std::fs::write(in_dir.join("c.json.gz"), gzip_bytes(body)).unwrap();
+    std::fs::create_dir_all(out_dir.join("d.json.gz")).unwrap();
+    std::fs::write(in_dir.join("d.json.gz"), gzip_bytes(body)).unwrap();
+    std::fs::write(in_dir.join("e.json.gz"), gzip_bytes(body)).unwrap();
+
+    let closed = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        writer
+    };
+    let status = std::process::Command::new(assert_cmd::cargo::cargo_bin("cloudtrail-rs"))
+        .arg("filter")
+        .arg(&in_dir)
+        .arg(&out_dir)
+        .arg("--rules")
+        .arg(&rules_path)
+        .stdout(closed())
+        .stderr(closed())
+        .status()
+        .unwrap();
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "the failed object sets the exit code"
+    );
+    for name in ["a.json.gz", "c.json.gz", "e.json.gz"] {
+        assert_eq!(
+            kept_event_names(&std::fs::read(out_dir.join(name)).expect(name)),
+            vec!["ConsoleLogin"]
+        );
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&in_dir).unwrap();
+    std::fs::remove_dir_all(&out_dir).unwrap();
+}
+
+#[test]
 fn filter_copies_an_unparsable_object_verbatim_by_default() {
     let rules_path = drop_decrypt_rules("filter-unparsable-rules");
 
