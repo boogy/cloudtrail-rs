@@ -239,9 +239,6 @@ impl Pipeline {
                 let reading_own_output =
                     !key_prefix.is_empty() && object.key.starts_with(key_prefix.as_str());
                 if dest_bucket == object.bucket && (dest_key == object.key || reading_own_output) {
-                    // Hard `Err`, deliberately not isolated per-message: a
-                    // self-trigger is a misconfiguration that hits every object,
-                    // and failing loudly is the only thing that stops the loop.
                     self.metrics.add_objects_failed(1);
                     tracing::error!(
                         bucket = %object.bucket,
@@ -250,10 +247,16 @@ impl Pipeline {
                         %dest_key,
                         "self-trigger: the destination is the source; refusing to loop"
                     );
-                    return Err(CoreError::SelfTrigger {
-                        dest_bucket,
-                        dest_key,
-                    });
+                    if self.settings.behavior.partial_batch_failures && item.ack_id.is_some() {
+                        item_failed[item_idx] = true;
+                    } else {
+                        let e = CoreError::SelfTrigger {
+                            dest_bucket,
+                            dest_key,
+                        };
+                        note_hard_error(&mut hard_error, item_idx, e);
+                    }
+                    continue;
                 }
 
                 work.push(Work {
@@ -1195,6 +1198,55 @@ rules:
             store.contains("dest-bucket", "file.json.gz"),
             "the sibling item must still have been processed"
         );
+    }
+
+    #[tokio::test]
+    async fn a_self_trigger_with_an_ack_id_fails_only_its_own_message() {
+        let store = Arc::new(InMemoryStore::new());
+        let body = gzip_bytes(&cloudtrail_body(&["ConsoleLogin"]));
+        for key in ["before.json.gz", "filtered/own.json.gz", "after.json.gz"] {
+            store.seed("shared-bucket", key, body.clone());
+        }
+        let metrics = Arc::new(Metrics::default());
+        let (config, _src) = config_store(no_op_rules(), metrics.clone());
+        let decoder = Arc::new(StubDecoder(vec![
+            item(
+                Some("before"),
+                vec![object("shared-bucket", "before.json.gz", None)],
+            ),
+            item(
+                Some("own-output"),
+                vec![object("shared-bucket", "filtered/own.json.gz", None)],
+            ),
+            item(
+                Some("after"),
+                vec![object("shared-bucket", "after.json.gz", None)],
+            ),
+        ]));
+        let sink = Arc::new(RecordingSink::new());
+
+        let mut settings = base_settings();
+        settings.behavior.partial_batch_failures = true;
+        settings.destination.bucket = "shared-bucket".to_string();
+        settings.destination.key_prefix = "filtered/".to_string();
+
+        let outcome = Pipeline::new(
+            Arc::new(settings),
+            decoder,
+            store.clone(),
+            config,
+            metrics,
+            sink.clone(),
+        )
+        .handle(b"{}")
+        .await
+        .expect("a self-trigger with an ack id must not fail the batch");
+
+        assert_eq!(outcome.failed_ack_ids, vec!["own-output".to_string()]);
+        assert!(store.contains("shared-bucket", "filtered/before.json.gz"));
+        assert!(store.contains("shared-bucket", "filtered/after.json.gz"));
+        assert!(!store.contains("shared-bucket", "filtered/filtered/own.json.gz"));
+        assert_eq!(sink.snapshots()[0].objects_failed, 1);
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@ all-features = true
 # transitive dep going unmaintained does not block a release on its own.
 version = 2
 yanked = "deny"
+# Direct dependencies only: skips `unsafe-libyaml` (RUSTSEC-2024-0449), via `serde_yaml_ng`.
 unmaintained = "workspace"
 ignore = [
   # Patched in h2 0.4.16; we are on 0.4.19. The remaining 0.3.27 copy is reached

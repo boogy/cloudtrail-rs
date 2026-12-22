@@ -14,8 +14,10 @@
 //! any error) is aborted by failing the *reader* `put_stream` reads from, since
 //! the call is already in flight by the time the outcome is known.
 
+use std::cell::Cell;
 use std::io::{self, BufReader, Read, Write};
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
@@ -48,6 +50,10 @@ const OUTPUT_CHANNEL_CAPACITY: usize = 4;
 /// Drain the gzip encoder's sink into the output channel once it holds at
 /// least this many bytes — the knob that bounds output-side peak memory.
 const OUTPUT_FLUSH_THRESHOLD: usize = 64 * 1024;
+/// Largest record or key stream mode holds in memory.
+const MAX_VALUE_BYTES: u64 = 8 * 1024 * 1024;
+/// `serde_json` keeps one byte per open bracket of a value it skips.
+const MAX_SKIPPED_BRACKETS: u64 = 64 * 1024 * 1024;
 
 /// One chunk on the byte-oriented channels: bytes, or the error that ends the
 /// stream (used deliberately to trigger `put_stream`'s abort path).
@@ -121,6 +127,68 @@ impl Read for ChannelSyncRead {
                 None => return Ok(0),
             }
         }
+    }
+}
+
+/// What the value being parsed may still read, shared by [`LimitedRead`] and the
+/// visitors that start each value.
+struct Budget {
+    left: Cell<u64>,
+    brackets_only: Cell<bool>,
+    exceeded: Cell<bool>,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            left: Cell::new(MAX_VALUE_BYTES),
+            brackets_only: Cell::new(false),
+            exceeded: Cell::new(false),
+        }
+    }
+
+    /// The next value is held in memory.
+    fn start_held(&self) {
+        self.left.set(MAX_VALUE_BYTES);
+        self.brackets_only.set(false);
+    }
+
+    /// The next value is skipped.
+    fn start_skipped(&self) {
+        self.left.set(MAX_SKIPPED_BRACKETS);
+        self.brackets_only.set(true);
+    }
+
+    fn lift(&self) {
+        self.left.set(u64::MAX);
+        self.brackets_only.set(false);
+    }
+
+    fn charge(&self, read: &[u8]) {
+        let cost = if self.brackets_only.get() {
+            read.iter().filter(|b| matches!(b, b'[' | b'{')).count()
+        } else {
+            read.len()
+        };
+        self.left.set(self.left.get().saturating_sub(cost as u64));
+    }
+}
+
+/// Fails once the current value has used up its [`Budget`].
+struct LimitedRead<R> {
+    inner: R,
+    budget: Rc<Budget>,
+}
+
+impl<R: Read> Read for LimitedRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.budget.left.get() == 0 {
+            self.budget.exceeded.set(true);
+            return Err(io::Error::other("value too large"));
+        }
+        let n = self.inner.read(buf)?;
+        self.budget.charge(&buf[..n]);
+        Ok(n)
     }
 }
 
@@ -208,6 +276,7 @@ async fn pump_input(
 /// present and of array shape.
 struct RecordsSeed<'a> {
     tx: &'a mpsc::Sender<StreamMsg>,
+    budget: &'a Budget,
 }
 
 impl<'de> DeserializeSeed<'de> for RecordsSeed<'_> {
@@ -217,12 +286,16 @@ impl<'de> DeserializeSeed<'de> for RecordsSeed<'_> {
     where
         D: serde::Deserializer<'de>,
     {
-        deserializer.deserialize_any(RecordsVisitor { tx: self.tx })
+        deserializer.deserialize_any(RecordsVisitor {
+            tx: self.tx,
+            budget: self.budget,
+        })
     }
 }
 
 struct RecordsVisitor<'a> {
     tx: &'a mpsc::Sender<StreamMsg>,
+    budget: &'a Budget,
 }
 
 impl<'de> Visitor<'de> for RecordsVisitor<'_> {
@@ -236,10 +309,12 @@ impl<'de> Visitor<'de> for RecordsVisitor<'_> {
     where
         A: SeqAccess<'de>,
     {
+        self.budget.start_held();
         while let Some(record) = seq.next_element::<Box<RawValue>>()? {
             if self.tx.blocking_send(StreamMsg::Record(record)).is_err() {
                 return Err(de::Error::custom("stream_run: record consumer gone"));
             }
+            self.budget.start_held();
         }
         Ok(true)
     }
@@ -267,10 +342,12 @@ impl<'de> Visitor<'de> for RecordsVisitor<'_> {
     where
         A: MapAccess<'de>,
     {
-        while map
-            .next_entry::<de::IgnoredAny, de::IgnoredAny>()?
-            .is_some()
-        {}
+        self.budget.start_held();
+        while map.next_key::<de::IgnoredAny>()?.is_some() {
+            self.budget.start_skipped();
+            map.next_value::<de::IgnoredAny>()?;
+            self.budget.start_held();
+        }
         Ok(false)
     }
 }
@@ -282,6 +359,7 @@ impl<'de> Visitor<'de> for RecordsVisitor<'_> {
 /// rejects a duplicate field outright.
 struct EnvelopeVisitor<'a> {
     tx: &'a mpsc::Sender<StreamMsg>,
+    budget: &'a Budget,
 }
 
 impl<'de> Visitor<'de> for EnvelopeVisitor<'_> {
@@ -297,6 +375,7 @@ impl<'de> Visitor<'de> for EnvelopeVisitor<'_> {
     {
         let mut found = false;
         let mut records_keys = 0usize;
+        self.budget.start_held();
         while let Some(key) = map.next_key::<String>()? {
             if key == "Records" {
                 records_keys += 1;
@@ -304,13 +383,19 @@ impl<'de> Visitor<'de> for EnvelopeVisitor<'_> {
                 // discarded, and `records_keys == 1` below makes the object
                 // `Unrecognized`, which aborts the in-flight upload.
                 if records_keys == 1 {
-                    found = map.next_value_seed(RecordsSeed { tx: self.tx })?;
+                    found = map.next_value_seed(RecordsSeed {
+                        tx: self.tx,
+                        budget: self.budget,
+                    })?;
                 } else {
+                    self.budget.start_skipped();
                     map.next_value::<de::IgnoredAny>()?;
                 }
             } else {
+                self.budget.start_skipped();
                 map.next_value::<de::IgnoredAny>()?;
             }
+            self.budget.start_held();
         }
         Ok(found && records_keys == 1)
     }
@@ -337,7 +422,10 @@ impl<'de> Visitor<'de> for EnvelopeVisitor<'_> {
     where
         A: SeqAccess<'de>,
     {
-        while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+        self.budget.start_skipped();
+        while seq.next_element::<de::IgnoredAny>()?.is_some() {
+            self.budget.start_skipped();
+        }
         Ok(false)
     }
 }
@@ -347,10 +435,20 @@ impl<'de> Visitor<'de> for EnvelopeVisitor<'_> {
 /// only owned channel endpoints, satisfying `spawn_blocking`'s `'static` bound.
 fn extract_records(reader: ChannelSyncRead, tx: mpsc::Sender<StreamMsg>) {
     let transport_error = Arc::clone(&reader.transport_error);
-    let gz = MultiGzDecoder::new(reader);
-    let mut deserializer =
-        serde_json::Deserializer::from_reader(BufReader::with_capacity(DECODED_BUFFER_BYTES, gz));
-    let parsed = deserializer.deserialize_any(EnvelopeVisitor { tx: &tx });
+    let budget = Rc::new(Budget::new());
+    let limited = LimitedRead {
+        inner: MultiGzDecoder::new(reader),
+        budget: Rc::clone(&budget),
+    };
+    let mut deserializer = serde_json::Deserializer::from_reader(BufReader::with_capacity(
+        DECODED_BUFFER_BYTES,
+        limited,
+    ));
+    let parsed = deserializer.deserialize_any(EnvelopeVisitor {
+        tx: &tx,
+        budget: &budget,
+    });
+    budget.lift();
 
     // `end()` is what makes stream mode's integrity checking equal to buffer
     // mode's. Parsing stops at the top-level `}`, so without it a second
@@ -369,6 +467,10 @@ fn extract_records(reader: ChannelSyncRead, tx: mpsc::Sender<StreamMsg>) {
         // gzip member, and `Gzip` is a class `on_parse_error: copy` fails open on.
         Err(e) => match transport_error.get() {
             Some(msg) => FinishKind::Error(ParseFailure::Transport(msg.clone())),
+            None if budget.exceeded.get() => FinishKind::Error(ParseFailure::Json(format!(
+                "a single value is too large for stream mode (limit: {MAX_VALUE_BYTES} bytes \
+                 for a record or key, {MAX_SKIPPED_BRACKETS} brackets for other values)"
+            ))),
             None if e.is_io() => FinishKind::Error(ParseFailure::Gzip(e.to_string())),
             None => FinishKind::Error(ParseFailure::Json(e.to_string())),
         },
@@ -1084,6 +1186,79 @@ rules:
         assert!(
             !store.contains("bucket", "dest"),
             "stream mode must never leave a zero-record object at the destination"
+        );
+    }
+
+    async fn run_over(body: &[u8], engine: &Engine) -> (Result<Outcome, CoreError>, InMemoryStore) {
+        let store = InMemoryStore::new();
+        let outcome = stream_run(
+            reader_over(gzip_bytes(body)),
+            engine,
+            &Processing::default(),
+            &Metrics::default(),
+            &store,
+            "dest-bucket",
+            "out.json.gz",
+        )
+        .await;
+        (outcome, store)
+    }
+
+    async fn assert_too_large(body: &[u8]) {
+        let (outcome, store) = run_over(body, &no_op_engine()).await;
+        let err = outcome.expect_err("an over-limit value must fail");
+        assert!(err.to_string().contains("too large"), "got {err}");
+        assert!(err.is_unparsable_source(), "got {err:?}");
+        assert!(!store.contains("dest-bucket", "out.json.gz"));
+    }
+
+    #[tokio::test]
+    async fn a_value_held_in_memory_is_limited_wherever_it_appears() {
+        let huge = "x".repeat(MAX_VALUE_BYTES as usize + 2 * DECODED_BUFFER_BYTES);
+        for body in [
+            format!(r#"{{"Records":[{{"eventName":"A"}},{{"k":"{huge}"}}]}}"#),
+            format!(r#"{{"{huge}":1,"Records":[]}}"#),
+            format!(r#"{{"Records":"{huge}"}}"#),
+            format!(r#"{{"Records":{{"{huge}":1}}}}"#),
+            format!(r#""{huge}""#),
+        ] {
+            assert_too_large(body.as_bytes()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn nesting_in_a_skipped_value_is_limited() {
+        let mut body = br#"{"x":"#.to_vec();
+        body.resize(
+            MAX_SKIPPED_BRACKETS as usize + 2 * DECODED_BUFFER_BYTES,
+            b'[',
+        );
+        assert_too_large(&body).await;
+    }
+
+    #[tokio::test]
+    async fn a_record_at_the_limit_and_a_larger_skipped_value_are_still_filtered() {
+        let frame = r#"{"eventName":"Keep","k":""}"#.len();
+        let record = format!(
+            r#"{{"eventName":"Keep","k":"{}"}}"#,
+            "x".repeat(MAX_VALUE_BYTES as usize - frame)
+        );
+        let skipped = "y".repeat(2 * MAX_VALUE_BYTES as usize);
+        let body = format!(
+            r#"{{"a":"{skipped}","Records":[{record},{{"eventName":"Decrypt"}},{record}],"z":["{skipped}"]}}"#
+        );
+
+        let (outcome, store) = run_over(body.as_bytes(), &drop_decrypt_engine()).await;
+        assert!(matches!(outcome, Ok(Outcome::Written(None))));
+        let out = gunzip(
+            &store
+                .get("dest-bucket", "out.json.gz")
+                .await
+                .expect("the filtered object must be written"),
+        );
+        assert_eq!(
+            out,
+            format!(r#"{{"Records":[{record},{record}]}}"#).into_bytes()
         );
     }
 

@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Stream mode limits the memory one value can take.** A multi-gigabyte record, key or nesting in a small compressed object could exhaust the Lambda's memory. An object with a record or key over 8 MiB, or over 64 Mi brackets in one value outside `Records`, now counts as unparsable, so `behavior.on_parse_error` applies.
+- **A self-trigger on SQS fails only its own message** when `partial_batch_failures` is on. One event for an object under `destination.key_prefix` in the source bucket failed the whole batch and could push healthy messages to the DLQ. Alarm on `ObjectsFailed`: Lambda `Errors` no longer moves for it on SQS.
+- **`cli filter` escapes control characters in object names it prints.** An S3 key could send escape sequences to the terminal or forge output lines.
+- **`cli filter` refuses an `s3://` destination ending in `/` for a single local file.** It wrote an object whose key was the prefix itself.
+- **A release is published only after CI passes on the tagged commit.** CI runs on `main` are no longer cancelled by the next push.
+- **Workflows do not leave the GitHub token in the checkout**, except where the Homebrew job pushes.
+- **Docs:** `CT_SOURCE_BUCKETS` is listed among the mandatory settings.
 - **`cli filter` refuses to overwrite any source object of the run**, not only the one being filtered. With overlapping source and destination (`filter logs logs/sub`), a source could be replaced before it was read, losing its records with exit code 0.
 - **A rule field path deeper than 128 segments is rejected at load.** No parsed record nests deeper, and an extreme path overflowed the stack when the ruleset was replaced.
 - **Docs:** restrict writes to the source bucket and version it (the current object is read, not the event's version); size the SQS batch, visibility timeout and DLQ, because a timeout retries the whole batch.

@@ -76,7 +76,7 @@ cargo test --workspace -- --ignored
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every PR and push to `main`. Parallel jobs:
+`.github/workflows/ci.yml` runs on every PR and push to `main`, and on the tagged commit as a release gate. Parallel jobs:
 
 - **lint** — `cargo fmt --check` + `cargo clippy … -D warnings` on one runner.
 - **test** — one instrumented `cargo llvm-cov` job that counts BOTH unit and MiniStack coverage: it starts MiniStack, runs two `--no-report` passes (unit, then `-- --ignored`), and merges a coverage summary (testkit scaffolding excluded). The spawned `bootstrap-<mod>` bins are instrumented, so the lambda `main.rs` roots and the ring HTTP client count instead of reading as 0%.
@@ -124,6 +124,9 @@ flowchart TD
     BUMP["make bump VERSION=1.2.3<br/>commit on a branch"] --> PR["release PR<br/>merged into main"]
     PR --> TAG["make tag (on merged main)<br/>git push origin v1.2.3"]
     TAG --> GATE["setup job<br/>make version-check TAG=$GITHUB_REF_NAME<br/>(gates every job below)"]
+    GATE --> CI["ci job<br/>full ci.yml on the tagged commit"]
+    CI -->|passes| REL
+    CI -->|passes| PUSH
     GATE --> B["build job (matrix)<br/>x86_64 + aarch64 native runners"]
     GATE --> BM["build-macos job<br/>aarch64-apple-darwin<br/>(native macOS runner)"]
     B --> BINS["4 lambda bootstrap zips<br/>+ CLI tar.gz<br/>(aarch64 & x86_64 musl)"]

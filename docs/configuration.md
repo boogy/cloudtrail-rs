@@ -17,7 +17,7 @@ Every runtime knob has a default, an optional settings-file field, and (almost a
 - `file://…` is the only supported scheme. In a Lambda, ship the file in the deployment package or a layer (`file:///opt/settings.yaml`).
 - Any other scheme, `s3://` and `ssm://` included, fails the cold start. (`rules.uri` does accept them.)
 
-An **env-only deployment — no `SETTINGS_URI` at all — is valid**: every field below has a default and/or a `CT_*` override. Only `CT_DEST_BUCKET` (`destination.bucket`) and `CT_RULES_URI` (`rules.uri`) are mandatory, here or in the file.
+An **env-only deployment — no `SETTINGS_URI` at all — is valid**: every field below has a default and/or a `CT_*` override. Only `CT_SOURCE_BUCKETS` (`source.allowed_buckets`), `CT_DEST_BUCKET` (`destination.bucket`) and `CT_RULES_URI` (`rules.uri`) are mandatory, here or in the file.
 
 ## Precedence
 

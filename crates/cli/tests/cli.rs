@@ -1593,3 +1593,39 @@ fn filter_settings_refuse_an_s3_source_outside_allowed_buckets() {
         "{stderr}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn filter_output_escapes_control_characters_in_object_names() {
+    let src = temp_path("control-src");
+    let dst = temp_path("control-dst");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("ok\u{1b}[2J.json.gz"),
+        gzip_bytes(br#"{"Records":[{"eventName":"A"}]}"#),
+    )
+    .unwrap();
+    std::fs::write(src.join("bad\u{1b}[2J.json.gz"), b"not gzip").unwrap();
+
+    let output = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(&src)
+        .arg(&dst)
+        .arg("--rules")
+        .arg(drop_decrypt_rules("control"))
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&src).ok();
+    std::fs::remove_dir_all(&dst).ok();
+
+    let all = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&all);
+    assert!(output.status.success(), "{text}");
+    assert!(!all.contains(&0x1b), "{text:?}");
+    assert!(text.contains(r"ok\u{1b}[2J.json.gz"), "{text}");
+    assert!(
+        text.contains(r"bad\u{1b}[2J.json.gz did not parse"),
+        "{text}"
+    );
+}
