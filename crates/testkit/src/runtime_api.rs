@@ -117,6 +117,8 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) {
 /// The Lambda runtime client keeps the connection alive across polls, so this
 /// must loop rather than handle a single request.
 fn handle_conn(mut stream: TcpStream, state: Arc<State>) {
+    // On macOS an accepted socket inherits the listener's non-blocking mode.
+    let _ = stream.set_nonblocking(false);
     // Short read timeout so a parked long-poll still notices shutdown.
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     while let Some((method, path, body)) = read_request(&mut stream, &state) {
@@ -432,5 +434,39 @@ fn drain(pipe: PipeKind, log: Arc<Mutex<String>>) {
         log.lock()
             .expect("log lock")
             .push_str(&String::from_utf8_lossy(&chunk[..n]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_event_reaches_a_slow_reader_whole() {
+        let event = serde_json::Value::String("x".repeat(8 * 1024 * 1024));
+        let api = FakeRuntimeApi::start(std::slice::from_ref(&event));
+        let mut client = TcpStream::connect(api.addr()).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("set read timeout");
+        client
+            .write_all(b"GET /2018-06-01/runtime/invocation/next HTTP/1.1\r\n\r\n")
+            .expect("send request");
+        thread::sleep(Duration::from_millis(200));
+
+        let want = event.to_string().len();
+        let mut reply = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            if let Some(head) = find(&reply, b"\r\n\r\n")
+                && reply.len() >= head + 4 + want
+            {
+                break;
+            }
+            match client.read(&mut chunk).expect("read reply") {
+                0 => panic!("reply cut short at {} bytes", reply.len()),
+                n => reply.extend_from_slice(&chunk[..n]),
+            }
+        }
     }
 }
