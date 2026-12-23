@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: pr-label-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   label:
