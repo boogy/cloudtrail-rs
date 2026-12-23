@@ -265,6 +265,18 @@ impl ObjectStore for InMemoryStore {
     }
 }
 
+/// Displays only "streaming error" and keeps the cause in `source()`, as the
+/// SDK's body errors do.
+#[derive(Debug, thiserror::Error)]
+#[error("streaming error")]
+pub struct OpaqueReset(#[source] std::io::Error);
+
+impl Default for OpaqueReset {
+    fn default() -> Self {
+        Self(std::io::Error::other("connection reset by peer"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

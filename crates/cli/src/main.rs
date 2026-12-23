@@ -24,7 +24,7 @@ use cloudtrail_rs_core::config::{
     Behavior, ConfigUri, KeyFilter, OnObjectTooLarge, OnParseError, OnUnrecognizedObject,
     Processing, ProcessingMode, RuleSet, Settings, Source,
 };
-use cloudtrail_rs_core::error::{CoreError, StoreError};
+use cloudtrail_rs_core::error::{CoreError, StoreError, error_chain};
 use cloudtrail_rs_core::filter::{Decision, Engine, LiteralValue};
 use cloudtrail_rs_core::metrics::Metrics;
 use cloudtrail_rs_core::model::PutMeta;
@@ -841,7 +841,10 @@ impl Filterer {
             .read_to_end(&mut buf)
             .await
             .map_err(|e| {
-                CoreError::Store(StoreError::Backend(format!("reading {src_key}: {e}")))
+                CoreError::Store(StoreError::Backend(format!(
+                    "reading {src_key}: {}",
+                    error_chain(&e)
+                )))
             })?;
         if buf.len() as u64 > limit {
             return Err(CoreError::ObjectTooLarge { limit });

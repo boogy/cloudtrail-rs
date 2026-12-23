@@ -14,7 +14,9 @@ use std::time::Duration;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// The SDK's read timeout spans sending the request body, so uploads need a longer one.
-const UPLOAD_READ_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_UPLOAD_READ_TIMEOUT: Duration = Duration::from_secs(300);
+/// Slowest upload, in bytes per second, that [`upload_timeouts`] allows for.
+const MIN_UPLOAD_RATE: u64 = 64 * 1024;
 const CONFIG_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Cap across retries; must stay under Lambda's 10 s init limit.
 pub(crate) const CONFIG_OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
@@ -28,11 +30,20 @@ pub fn data_timeouts() -> TimeoutConfig {
         .build()
 }
 
-/// Overrides [`data_timeouts`] on requests that carry or commit an upload.
-pub(crate) fn upload_timeouts() -> TimeoutConfig {
+/// Overrides [`data_timeouts`] on a request that sends `body_len` bytes.
+pub(crate) fn upload_timeouts(body_len: usize) -> TimeoutConfig {
+    let sending = Duration::from_secs(body_len as u64 / MIN_UPLOAD_RATE);
     TimeoutConfig::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(UPLOAD_READ_TIMEOUT)
+        .read_timeout((READ_TIMEOUT + sending).min(MAX_UPLOAD_READ_TIMEOUT))
+        .build()
+}
+
+/// Overrides [`data_timeouts`] on `CompleteMultipartUpload`, which can take minutes.
+pub(crate) fn commit_timeouts() -> TimeoutConfig {
+    TimeoutConfig::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(MAX_UPLOAD_READ_TIMEOUT)
         .build()
 }
 

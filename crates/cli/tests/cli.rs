@@ -1891,3 +1891,71 @@ fn filter_output_escapes_control_characters_in_object_names() {
         "{text}"
     );
 }
+
+/// An S3 endpoint that lists one object and cuts its body short.
+fn s3_endpoint_truncating_bodies() -> String {
+    use std::io::Read;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match conn.read(&mut chunk) {
+                    Ok(n) if n > 0 => request.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let (length, body) = if String::from_utf8_lossy(&request).contains("list-type=2") {
+                let xml = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents>\
+                           <Key>p/a.json.gz</Key><Size>500</Size></Contents></ListBucketResult>";
+                (xml.len(), xml.as_bytes().to_vec())
+            } else {
+                (500, gzip_stored(&[b' '; 100]))
+            };
+            let head =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+            let _ = conn.write_all(&[head.as_bytes(), &body].concat());
+        }
+    });
+    endpoint
+}
+
+#[test]
+fn filter_names_the_cause_of_a_failed_s3_read_in_every_mode() {
+    let endpoint = s3_endpoint_truncating_bodies();
+    for mode in ["buffer", "stream"] {
+        let settings = write_settings(
+            "s3-read-cause",
+            &format!(
+                "rules: {{ uri: file:///unused.yaml }}\nsource: {{ allowed_buckets: [source-bucket] }}\n\
+                 destination: {{ bucket: unused }}\nprocessing: {{ mode: {mode} }}\n"
+            ),
+        );
+        let out_dir = temp_path("s3-read-cause-out");
+        let output = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .env("AWS_ENDPOINT_URL", &endpoint)
+            .env("AWS_ACCESS_KEY_ID", "x")
+            .env("AWS_SECRET_ACCESS_KEY", "x")
+            .env("AWS_REGION", "us-east-1")
+            .env("AWS_EC2_METADATA_DISABLED", "true")
+            .arg("filter")
+            .arg("--rules")
+            .arg(example_rules_path())
+            .arg("--settings")
+            .arg(&settings)
+            .arg("s3://source-bucket/p/")
+            .arg(&out_dir)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{mode}: {stderr}");
+        assert!(stderr.contains("streaming error: "), "{mode}: {stderr}");
+        let _ = std::fs::remove_file(&settings);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+}

@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 use super::raw_text::RawText;
 use super::{Outcome, RecordTally};
 use crate::config::Processing;
-use crate::error::{CoreError, StoreError};
+use crate::error::{CoreError, StoreError, error_chain};
 use crate::filter::{Decision, Engine};
 use crate::metrics::Metrics;
 use crate::model::PutMeta;
@@ -121,7 +121,7 @@ impl Read for ChannelSyncRead {
             match self.rx.blocking_recv() {
                 Some(Ok(bytes)) => self.pending = bytes,
                 Some(Err(e)) => {
-                    let _ = self.transport_error.set(e.to_string());
+                    let _ = self.transport_error.set(error_chain(&e));
                     return Err(e);
                 }
                 None => return Ok(0),
@@ -1300,7 +1300,7 @@ rules:
             if this.prefix.position() as usize == this.prefix.get_ref().len() {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::ConnectionReset,
-                    "connection reset by peer",
+                    crate::testing::OpaqueReset::default(),
                 )));
             }
             Pin::new(&mut this.prefix).poll_read(cx, buf)
@@ -1336,7 +1336,7 @@ rules:
         .expect_err("a reset mid-body must fail the object");
 
         assert!(
-            matches!(err, CoreError::Store(StoreError::Backend(_))),
+            matches!(&err, CoreError::Store(StoreError::Backend(m)) if m.contains("reset by peer")),
             "got {err:?}"
         );
         assert!(

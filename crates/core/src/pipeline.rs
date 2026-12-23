@@ -14,7 +14,7 @@ use crate::config::settings::{
     OnUnrecognizedObject, ProcessingMode,
 };
 use crate::config::{ConfigStore, Settings};
-use crate::error::{CoreError, DecodeError, StoreError};
+use crate::error::{CoreError, DecodeError, StoreError, error_chain};
 use crate::filter::Engine;
 use crate::metrics::Metrics;
 use crate::model::{ObjectRef, PutMeta, SourceItem};
@@ -409,7 +409,10 @@ impl Pipeline {
             .read_to_end(&mut buf)
             .await
             .map_err(|e| {
-                CoreError::Store(StoreError::Backend(format!("reading {bucket}/{key}: {e}")))
+                CoreError::Store(StoreError::Backend(format!(
+                    "reading {bucket}/{key}: {}",
+                    error_chain(&e)
+                )))
             })?;
         if buf.len() as u64 > limit {
             return Err(CoreError::ObjectTooLarge { limit });
@@ -1663,7 +1666,7 @@ rules:
             if this.prefix.position() as usize == this.prefix.get_ref().len() {
                 return std::task::Poll::Ready(Err(std::io::Error::new(
                     std::io::ErrorKind::ConnectionReset,
-                    "connection reset by peer",
+                    crate::testing::OpaqueReset::default(),
                 )));
             }
             std::pin::Pin::new(&mut this.prefix).poll_read(cx, buf)
@@ -1674,47 +1677,50 @@ rules:
     /// the full unfiltered source — `Decrypt` included — at the destination.
     #[tokio::test]
     async fn a_reset_mid_body_never_fails_open_under_on_parse_error_copy() {
-        let body = gzip_bytes(&cloudtrail_body(&["ConsoleLogin", "Decrypt"]));
-        let inner = InMemoryStore::new();
-        inner.seed("src-bucket", "file.json.gz", body);
-        let store = Arc::new(ResetOnceStore {
-            inner,
-            resets_left: std::sync::atomic::AtomicUsize::new(1),
-        });
+        // Buffer mode, then stream mode.
+        for size in [1_000, 9_000_000] {
+            let body = gzip_bytes(&cloudtrail_body(&["ConsoleLogin", "Decrypt"]));
+            let inner = InMemoryStore::new();
+            inner.seed("src-bucket", "file.json.gz", body);
+            let store = Arc::new(ResetOnceStore {
+                inner,
+                resets_left: std::sync::atomic::AtomicUsize::new(1),
+            });
 
-        let metrics = Arc::new(Metrics::default());
-        let (config, _src) = config_store(drop_decrypt_rules(), metrics.clone());
-        let decoder = Arc::new(StubDecoder(vec![item(
-            None,
-            vec![object("src-bucket", "file.json.gz", Some(9_000_000))],
-        )]));
-        let sink = Arc::new(RecordingSink::new());
+            let metrics = Arc::new(Metrics::default());
+            let (config, _src) = config_store(drop_decrypt_rules(), metrics.clone());
+            let decoder = Arc::new(StubDecoder(vec![item(
+                None,
+                vec![object("src-bucket", "file.json.gz", Some(size))],
+            )]));
+            let sink = Arc::new(RecordingSink::new());
 
-        let mut settings = base_settings();
-        settings.behavior.on_parse_error = OnParseError::Copy;
+            let mut settings = base_settings();
+            settings.behavior.on_parse_error = OnParseError::Copy;
 
-        let pipeline = Pipeline::new(
-            Arc::new(settings),
-            decoder,
-            store.clone(),
-            config,
-            metrics.clone(),
-            sink,
-        );
+            let pipeline = Pipeline::new(
+                Arc::new(settings),
+                decoder,
+                store.clone(),
+                config,
+                metrics.clone(),
+                sink,
+            );
 
-        let err = pipeline
-            .handle(b"{}")
-            .await
-            .expect_err("a reset mid-body must fail the object so SQS re-drives it");
-        assert!(
-            matches!(err, CoreError::Store(StoreError::Backend(_))),
-            "got {err:?}"
-        );
-        assert!(
-            !store.inner.contains("dest-bucket", "file.json.gz"),
-            "a transport failure must not put the unfiltered source at the destination"
-        );
-        assert_eq!(metrics.snapshot_and_reset().objects_copied_unparsed, 0);
+            let err = pipeline
+                .handle(b"{}")
+                .await
+                .expect_err("a reset mid-body must fail the object so SQS re-drives it");
+            assert!(
+                matches!(&err, CoreError::Store(StoreError::Backend(m)) if m.contains("reset by peer")),
+                "got {err:?}"
+            );
+            assert!(
+                !store.inner.contains("dest-bucket", "file.json.gz"),
+                "a transport failure must not put the unfiltered source at the destination"
+            );
+            assert_eq!(metrics.snapshot_and_reset().objects_copied_unparsed, 0);
+        }
     }
 
     fn put_rejecting_store(key: &str, body: Vec<u8>) -> Arc<PutRejectingStore> {

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use aws_config::SdkConfig;
 use aws_sdk_s3::Client;
 use aws_smithy_types::error::display::DisplayErrorContext;
-use cloudtrail_rs_core::error::ConfigError;
+use cloudtrail_rs_core::error::{ConfigError, error_chain};
 use cloudtrail_rs_core::model::VersionTag;
 use cloudtrail_rs_core::ports::ConfigSource;
 
@@ -77,8 +77,9 @@ impl S3ConfigSource {
         }
         let mut bytes = Vec::with_capacity(usize::try_from(declared).unwrap_or(0));
         while let Some(chunk) = out.body.next().await {
-            let chunk = chunk
-                .map_err(|e| ConfigError::Source(format!("reading config object body: {e}")))?;
+            let chunk = chunk.map_err(|e| {
+                ConfigError::Source(format!("reading config object body: {}", error_chain(&e)))
+            })?;
             if bytes.len() + chunk.len() > self.max_bytes {
                 return Err(too_large());
             }
