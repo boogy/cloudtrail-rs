@@ -367,7 +367,12 @@ impl ObjectStore for LocalObjectStore {
         Self::create_parent(key)?;
         let partial = format!("{key}.{}.partial", std::process::id());
 
-        let mut file = tokio::fs::File::create(&partial)
+        // `create_new` never follows a symlink planted at this guessable name.
+        let _ = tokio::fs::remove_file(&partial).await;
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
             .await
             .map_err(|e| Self::io_error(&partial, "create", e))?;
 
@@ -386,7 +391,8 @@ impl ObjectStore for LocalObjectStore {
             Err(e) => {
                 let _ = tokio::fs::remove_file(&partial).await;
                 Err(StoreError::Backend(format!(
-                    "streaming write to {key:?} aborted: {e}"
+                    "streaming write to {key:?} aborted: {}",
+                    error_chain(&e)
                 )))
             }
         }
@@ -1615,6 +1621,77 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const META: PutMeta = PutMeta {
+        content_type: "application/x-gzip",
+        content_encoding: "gzip",
+    };
+
+    #[tokio::test]
+    async fn local_put_does_not_write_through_a_symlink_at_its_temp_name() {
+        let dir = std::env::temp_dir().join(format!("ct-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        let out = dir.join("out.json.gz");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(
+            &target,
+            dir.join(format!("out.json.gz.{}.partial", std::process::id())),
+        )
+        .unwrap();
+
+        LocalObjectStore
+            .put("", out.to_str().unwrap(), Bytes::from_static(b"new"), META)
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&out).unwrap(), b"new");
+        assert!(!std::fs::symlink_metadata(&out).unwrap().is_symlink());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_put_stream_names_the_cause_of_a_failed_read() {
+        #[derive(Debug)]
+        struct Outer(std::io::Error);
+        impl std::fmt::Display for Outer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("streaming error")
+            }
+        }
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        struct Failing;
+        impl tokio::io::AsyncRead for Failing {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                let reset = std::io::Error::other("connection reset");
+                std::task::Poll::Ready(Err(std::io::Error::other(Outer(reset))))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("ct-cause-{}", std::process::id()));
+        let out = dir.join("out.json.gz");
+
+        let err = LocalObjectStore
+            .put_stream("", out.to_str().unwrap(), Box::new(Failing), META)
+            .await
+            .unwrap_err();
+
+        assert!(
+            err.to_string()
+                .ends_with("streaming error: connection reset"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
