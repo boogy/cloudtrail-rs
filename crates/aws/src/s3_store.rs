@@ -7,14 +7,15 @@ use aws_sdk_s3::operation::get_object::GetObjectError;
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
 use aws_smithy_types::byte_stream::ByteStream;
 use aws_smithy_types::error::display::DisplayErrorContext;
+use aws_smithy_types::timeout::TimeoutConfig;
 use bytes::Bytes;
 use cloudtrail_rs_core::config::Processing;
-use cloudtrail_rs_core::error::StoreError;
+use cloudtrail_rs_core::error::{StoreError, error_chain};
 use cloudtrail_rs_core::model::PutMeta;
 use cloudtrail_rs_core::ports::ObjectStore;
 use tokio::io::AsyncReadExt;
 
-use crate::http_client::{ring_http_client, upload_timeouts};
+use crate::http_client::{commit_timeouts, ring_http_client, upload_timeouts};
 
 /// Default multipart part size, matching `processing.multipart_part_bytes`'s
 /// documented default. Override with `with_multipart_part_bytes`.
@@ -27,8 +28,8 @@ fn checked_or_default<T: TryFrom<u64>>(v: u64, default: T) -> T {
     T::try_from(v).unwrap_or(default)
 }
 
-fn upload_override() -> aws_sdk_s3::config::Builder {
-    aws_sdk_s3::Config::builder().timeout_config(upload_timeouts())
+fn with_timeouts(timeouts: TimeoutConfig) -> aws_sdk_s3::config::Builder {
+    aws_sdk_s3::Config::builder().timeout_config(timeouts)
 }
 
 pub struct S3ObjectStore {
@@ -153,7 +154,7 @@ impl ObjectStore for S3ObjectStore {
             .collect()
             .await
             .map(|agg| agg.into_bytes())
-            .map_err(|e| StoreError::Backend(format!("reading object body: {e}")))
+            .map_err(|e| StoreError::Backend(format!("reading object body: {}", error_chain(&e))))
     }
 
     async fn get_stream(
@@ -178,6 +179,7 @@ impl ObjectStore for S3ObjectStore {
     async fn put(&self, b: &str, k: &str, body: Bytes, meta: PutMeta) -> Result<(), StoreError> {
         // No `.server_side_encryption(...)`/`.ssekms_key_id(...)`: the bucket's
         // default encryption configuration applies, never a hardcoded key.
+        let timeouts = upload_timeouts(body.len());
         self.client
             .put_object()
             .bucket(b)
@@ -187,7 +189,7 @@ impl ObjectStore for S3ObjectStore {
             .content_encoding(meta.content_encoding)
             .body(aws_smithy_types::byte_stream::ByteStream::from(body))
             .customize()
-            .config_override(upload_override())
+            .config_override(with_timeouts(timeouts))
             .send()
             .await
             .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
@@ -250,7 +252,7 @@ impl ObjectStore for S3ObjectStore {
                     .build(),
             )
             .customize()
-            .config_override(upload_override())
+            .config_override(with_timeouts(commit_timeouts()))
             .send()
             .await
             .map(|_| ())
@@ -295,10 +297,9 @@ impl S3ObjectStore {
         let mut buf = vec![0u8; self.multipart_part_bytes];
         let mut filled = 0usize;
         while filled < buf.len() {
-            let n = body
-                .read(&mut buf[filled..])
-                .await
-                .map_err(|e| StoreError::Backend(format!("reading upload body: {e}")))?;
+            let n = body.read(&mut buf[filled..]).await.map_err(|e| {
+                StoreError::Backend(format!("reading upload body: {}", error_chain(&e)))
+            })?;
             if n == 0 {
                 break;
             }
@@ -324,6 +325,7 @@ impl S3ObjectStore {
 
         while !buf.is_empty() {
             let is_last = buf.len() < self.multipart_part_bytes;
+            let timeouts = upload_timeouts(buf.len());
             let out = self
                 .client
                 .upload_part()
@@ -334,7 +336,7 @@ impl S3ObjectStore {
                 .part_number(part_number)
                 .body(ByteStream::from(buf))
                 .customize()
-                .config_override(upload_override())
+                .config_override(with_timeouts(timeouts))
                 .send()
                 .await
                 .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
@@ -800,26 +802,41 @@ mod tests {
             _: &aws_smithy_runtime_api::client::runtime_components::RuntimeComponents,
         ) -> aws_smithy_runtime_api::client::http::SharedHttpConnector {
             self.0.lock().unwrap().push(settings.read_timeout());
-            aws_smithy_runtime_api::client::http::SharedHttpConnector::new(RefusingConnector)
+            aws_smithy_runtime_api::client::http::SharedHttpConnector::new(MultipartOnlyConnector)
         }
     }
 
     #[derive(Debug)]
-    struct RefusingConnector;
+    struct MultipartOnlyConnector;
 
-    impl aws_smithy_runtime_api::client::http::HttpConnector for RefusingConnector {
+    impl aws_smithy_runtime_api::client::http::HttpConnector for MultipartOnlyConnector {
         fn call(
             &self,
-            _: aws_smithy_runtime_api::client::orchestrator::HttpRequest,
+            request: aws_smithy_runtime_api::client::orchestrator::HttpRequest,
         ) -> aws_smithy_runtime_api::client::http::HttpConnectorFuture {
-            aws_smithy_runtime_api::client::http::HttpConnectorFuture::ready(Err(
-                aws_smithy_runtime_api::client::result::ConnectorError::user("refused".into()),
-            ))
+            use aws_smithy_runtime_api::client::orchestrator::HttpResponse;
+
+            let ok = |body: &'static str| {
+                let mut response = HttpResponse::new(200.try_into().unwrap(), body.into());
+                response.headers_mut().insert("etag", "e");
+                Ok(response)
+            };
+            let uri = request.uri();
+            let reply = if uri.contains("?uploads") {
+                ok(
+                    "<InitiateMultipartUploadResult><UploadId>id</UploadId></InitiateMultipartUploadResult>",
+                )
+            } else if uri.contains("/multipart?") && uri.contains("partNumber=") {
+                ok("")
+            } else {
+                Err(aws_smithy_runtime_api::client::result::ConnectorError::user("refused".into()))
+            };
+            aws_smithy_runtime_api::client::http::HttpConnectorFuture::ready(reply)
         }
     }
 
     #[tokio::test]
-    async fn uploads_get_a_longer_read_timeout_than_reads() {
+    async fn upload_read_timeouts_follow_the_body_size() {
         let recorder = TimeoutRecorder::default();
         let conf = aws_sdk_s3::Config::builder()
             .behavior_version(aws_config::BehaviorVersion::latest())
@@ -850,12 +867,44 @@ mod tests {
             .put("b", "k", Bytes::from_static(b"x"), meta)
             .await
             .unwrap_err();
-        assert_eq!(last(), upload_timeouts().read_timeout());
+        assert_eq!(last(), upload_timeouts(1).read_timeout());
 
         store
             .upload_parts("b", "k", "id", b"x".to_vec(), &mut &b""[..])
             .await
             .unwrap_err();
-        assert_eq!(last(), upload_timeouts().read_timeout());
+        assert_eq!(last(), upload_timeouts(1).read_timeout());
+
+        let big = 8 << 20;
+        store
+            .put("b", "k", Bytes::from(vec![0; big]), meta)
+            .await
+            .unwrap_err();
+        assert_eq!(last(), Some(std::time::Duration::from_secs(158)));
+
+        store
+            .upload_parts("b", "k", "id", vec![0; big], &mut &b""[..])
+            .await
+            .unwrap_err();
+        assert_eq!(last(), Some(std::time::Duration::from_secs(158)));
+
+        recorder.0.lock().unwrap().clear();
+        let body = std::io::Cursor::new(vec![0; big]);
+        store
+            .put_stream("b", "multipart", Box::new(body), meta)
+            .await
+            .unwrap_err();
+        let seconds: Vec<_> = recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.map(|t| t.as_secs()))
+            .collect();
+        assert_eq!(
+            seconds,
+            [Some(30), Some(158), Some(300), Some(30)],
+            "create, part, complete, abort"
+        );
     }
 }

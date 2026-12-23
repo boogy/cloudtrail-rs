@@ -2,6 +2,22 @@
 
 use thiserror::Error;
 
+/// `e` and each of its sources, joined with `: `. The SDK's body errors say
+/// only "streaming error" and keep the cause in `source()`.
+pub fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        let cause = s.to_string();
+        if !text.ends_with(&cause) {
+            text.push_str(": ");
+            text.push_str(&cause);
+        }
+        source = s.source();
+    }
+    text
+}
+
 /// Failure decoding a raw event payload into `SourceItem`s.
 #[derive(Debug, Error)]
 pub enum DecodeError {
@@ -88,6 +104,23 @@ impl CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_chain_names_every_cause_once() {
+        #[derive(Debug, Error)]
+        #[error("connection reset")]
+        struct Reset;
+        #[derive(Debug, Error)]
+        #[error("streaming error")]
+        struct Opaque(#[source] Reset);
+        #[derive(Debug, Error)]
+        #[error("body: {0}")]
+        struct Repeats(#[source] Reset);
+
+        let wrapped = std::io::Error::other(Opaque(Reset));
+        assert_eq!(error_chain(&wrapped), "streaming error: connection reset");
+        assert_eq!(error_chain(&Repeats(Reset)), "body: connection reset");
+    }
 
     /// Falsifiable: admit `Internal` here and a compression or worker-task
     /// failure on a filtered object makes `on_parse_error: copy` write the
