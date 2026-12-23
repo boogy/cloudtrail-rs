@@ -137,6 +137,41 @@ mod tests {
         assert!(matches!(version, VersionTag::Etag(t) if t == "\"abc123\""));
     }
 
+    #[test]
+    fn the_client_has_the_config_timeouts() {
+        let conf = SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new("us-east-1"))
+            .build();
+        let source = S3ConfigSource::new(&conf, "b", "k");
+        assert_eq!(
+            source.client.config().timeout_config(),
+            Some(&config_timeouts())
+        );
+    }
+
+    #[tokio::test]
+    async fn every_request_names_the_expected_bucket_owner() {
+        const OWNER: &str = "111111111111";
+        let head = mock!(Client::head_object)
+            .match_requests(|r| r.expected_bucket_owner() == Some(OWNER))
+            .then_output(|| HeadObjectOutput::builder().e_tag("a").build());
+        let get = mock!(Client::get_object)
+            .match_requests(|r| r.expected_bucket_owner() == Some(OWNER))
+            .then_output(|| {
+                GetObjectOutput::builder()
+                    .e_tag("a")
+                    .body(ByteStream::from_static(b"{}"))
+                    .build()
+            });
+        let client = mock_client!(aws_sdk_s3, RuleMode::MatchAny, &[&head, &get]);
+        let source =
+            S3ConfigSource::from_client(client, "b", "k").with_expected_owner(Some(OWNER.into()));
+
+        source.version().await.unwrap();
+        source.fetch().await.unwrap();
+    }
+
     #[tokio::test]
     async fn version_maps_missing_object_to_config_source_error() {
         let rule = mock!(Client::head_object)

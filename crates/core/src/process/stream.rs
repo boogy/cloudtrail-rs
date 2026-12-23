@@ -1207,7 +1207,10 @@ rules:
     async fn assert_too_large(body: &[u8]) {
         let (outcome, store) = run_over(body, &no_op_engine()).await;
         let err = outcome.expect_err("an over-limit value must fail");
-        assert!(err.to_string().contains("too large"), "got {err}");
+        assert!(
+            err.to_string().contains("too large for stream mode"),
+            "got {err}"
+        );
         assert!(err.is_unparsable_source(), "got {err:?}");
         assert!(!store.contains("dest-bucket", "out.json.gz"));
     }

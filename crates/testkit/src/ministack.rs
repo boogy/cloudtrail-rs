@@ -153,16 +153,13 @@ pub async fn get_object(client: &aws_sdk_s3::Client, bucket: &str, key: &str) ->
         .to_vec()
 }
 
-/// Whether `bucket`/`key` exists. Used to assert the *absence* of an object,
-/// e.g. that an aborted multipart upload left no orphan behind.
+/// Whether `bucket`/`key` exists, panicking on any error but "not found".
 pub async fn object_exists(client: &aws_sdk_s3::Client, bucket: &str, key: &str) -> bool {
-    client
-        .head_object()
-        .bucket(bucket)
-        .key(key)
-        .send()
-        .await
-        .is_ok()
+    match client.head_object().bucket(bucket).key(key).send().await {
+        Ok(_) => true,
+        Err(e) if e.as_service_error().is_some_and(|e| e.is_not_found()) => false,
+        Err(e) => panic!("head_object({bucket}/{key}) failed: {e:?}"),
+    }
 }
 
 /// Deletes `bucket`/`key` if present, so a rerun of the suite starts from a

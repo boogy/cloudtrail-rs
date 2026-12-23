@@ -592,6 +592,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_request_names_the_expected_bucket_owner() {
+        use aws_sdk_s3::operation::abort_multipart_upload::AbortMultipartUploadOutput;
+        use aws_sdk_s3::operation::complete_multipart_upload::CompleteMultipartUploadOutput;
+        use aws_sdk_s3::operation::create_multipart_upload::CreateMultipartUploadOutput;
+        use aws_sdk_s3::operation::list_objects_v2::ListObjectsV2Output;
+        use aws_sdk_s3::operation::put_object::PutObjectOutput;
+        use aws_sdk_s3::operation::upload_part::UploadPartOutput;
+
+        const SOURCE: &str = "111111111111";
+        const DEST: &str = "222222222222";
+        const META: PutMeta = PutMeta {
+            content_type: "application/x-gzip",
+            content_encoding: "gzip",
+        };
+
+        let list = mock!(Client::list_objects_v2)
+            .match_requests(|r| r.expected_bucket_owner() == Some(SOURCE))
+            .then_output(|| ListObjectsV2Output::builder().build());
+        let get = mock!(Client::get_object)
+            .match_requests(|r| r.expected_bucket_owner() == Some(SOURCE))
+            .then_output(|| GetObjectOutput::builder().build());
+        let put = mock!(Client::put_object)
+            .match_requests(|r| r.expected_bucket_owner() == Some(DEST))
+            .then_output(|| PutObjectOutput::builder().build());
+        let create = mock!(Client::create_multipart_upload)
+            .match_requests(|r| r.expected_bucket_owner() == Some(DEST))
+            .then_output(|| {
+                CreateMultipartUploadOutput::builder()
+                    .upload_id("up1")
+                    .build()
+            });
+        let part = mock!(Client::upload_part)
+            .match_requests(|r| r.expected_bucket_owner() == Some(DEST))
+            .then_output(|| UploadPartOutput::builder().e_tag("e").build());
+        let complete = mock!(Client::complete_multipart_upload)
+            .match_requests(|r| r.expected_bucket_owner() == Some(DEST))
+            .then_output(|| CompleteMultipartUploadOutput::builder().build());
+        let abort = mock!(Client::abort_multipart_upload)
+            .match_requests(|r| r.expected_bucket_owner() == Some(DEST))
+            .then_output(|| AbortMultipartUploadOutput::builder().build());
+        let client = mock_client!(
+            aws_sdk_s3,
+            RuleMode::MatchAny,
+            &[&list, &get, &put, &create, &part, &complete, &abort]
+        );
+        let store = S3ObjectStore::from_client(client)
+            .with_expected_owners(Some(SOURCE.into()), Some(DEST.into()))
+            .with_multipart_part_bytes(4);
+
+        store.list_keys("b", "").await.unwrap();
+        store.get("b", "k").await.unwrap();
+        store.get_stream("b", "k").await.map(drop).unwrap();
+        store.put("b", "k", Bytes::new(), META).await.unwrap();
+        store
+            .put_stream("b", "k", Box::new(BytesReader::new(*b"123456")), META)
+            .await
+            .unwrap();
+        let failing = FailingReader {
+            first_chunk: Some(b"1234".to_vec()),
+        };
+        store
+            .put_stream("b", "k", Box::new(failing), META)
+            .await
+            .unwrap_err();
+        assert_eq!(abort.num_calls(), 1);
+    }
+
+    #[tokio::test]
     async fn put_stream_uploads_body_in_parts_and_completes() {
         use aws_sdk_s3::operation::complete_multipart_upload::CompleteMultipartUploadOutput;
         use aws_sdk_s3::operation::create_multipart_upload::CreateMultipartUploadOutput;

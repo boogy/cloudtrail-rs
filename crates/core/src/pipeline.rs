@@ -1056,13 +1056,14 @@ rules:
         )]));
         let mut settings = base_settings();
         settings.source.allowed_buckets = vec!["trail-bucket".to_string()];
+        let sink = Arc::new(RecordingSink::new());
         let pipeline = Pipeline::new(
             Arc::new(settings),
             decoder,
             store.clone(),
             config,
             metrics,
-            Arc::new(RecordingSink::new()),
+            sink.clone(),
         );
 
         pipeline
@@ -1071,6 +1072,7 @@ rules:
             .expect_err("a non-allowlisted source bucket must fail");
         assert_eq!(store.read_calls(), 0);
         assert!(!store.contains("dest-bucket", "a.json.gz"));
+        assert_eq!(sink.snapshots()[0].objects_failed, 1);
     }
 
     #[tokio::test]
@@ -2183,6 +2185,23 @@ rules:
         let snap = &sink.snapshots()[0];
         assert_eq!(snap.objects_copied_unparsed, 1);
         assert_eq!(snap.bytes_out, 0);
+    }
+
+    #[tokio::test]
+    async fn a_stream_mode_dry_run_counts_parse_errors_and_unrecognized_objects() {
+        for (body, parse_errors, unrecognized) in [
+            (&br#"{"Records":[{"a":1},{"a":"\ud800"}]}"#[..], 1, 0),
+            (&br#"{"not":"an envelope"}"#[..], 0, 1),
+        ] {
+            let (store, sink, result) =
+                unparsable_pipeline(gzip_bytes(body), Some(9_000_000), OnParseError::Copy, true)
+                    .await;
+            result.expect("dry run must not fail the object");
+            assert!(!store.contains("dest-bucket", "file.json.gz"));
+            let snap = &sink.snapshots()[0];
+            assert_eq!(snap.parse_errors, parse_errors);
+            assert_eq!(snap.unrecognized_objects, unrecognized);
+        }
     }
 
     #[tokio::test]

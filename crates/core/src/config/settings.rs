@@ -1132,11 +1132,35 @@ mod tests {
         ] {
             let env = env_map(&[
                 ("CT_DEST_BUCKET", "b"),
+                ("CT_SOURCE_BUCKETS", "t"),
                 ("CT_RULES_URI", "file:///r.yaml"),
                 (var, "12345"),
             ]);
-            Settings::from_parts(None, &|k| env.get(k).cloned())
+            let err = Settings::from_parts(None, &|k| env.get(k).cloned())
                 .expect_err("a non-12-digit owner must be rejected");
+            assert!(
+                err.to_string().contains("not a 12-digit AWS account id"),
+                "{var}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn object_concurrency_is_bounded() {
+        for (value, ok) in [("0", false), ("1", true), ("64", true), ("65", false)] {
+            let env = env_map(&[
+                ("CT_DEST_BUCKET", "b"),
+                ("CT_SOURCE_BUCKETS", "t"),
+                ("CT_RULES_URI", "file:///r.yaml"),
+                ("CT_OBJECT_CONCURRENCY", value),
+            ]);
+            match Settings::from_parts(None, &|k| env.get(k).cloned()) {
+                Ok(_) => assert!(ok, "{value} must be rejected"),
+                Err(e) => assert!(
+                    !ok && e.to_string().contains("processing.object_concurrency"),
+                    "{value}: {e}"
+                ),
+            }
         }
     }
 
@@ -1435,6 +1459,25 @@ mod tests {
         assert!(
             err.to_string().contains("include_key_regex"),
             "error must name include_key_regex, got: {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_an_oversized_key_regex() {
+        let oversized = r"\w{100}";
+        assert!(
+            Regex::new(oversized).is_ok(),
+            "only our own limit rejects it"
+        );
+        let err = key_filters(oversized, &default_exclude_key_regex()).unwrap_err();
+        assert!(
+            err.to_string().contains("source.include_key_regex"),
+            "{err}"
+        );
+        let err = key_filter(oversized).unwrap_err();
+        assert!(
+            err.to_string().contains("source.exclude_key_regex"),
+            "{err}"
         );
     }
 
