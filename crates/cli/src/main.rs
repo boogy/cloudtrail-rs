@@ -135,6 +135,9 @@ enum Location {
 
 impl Location {
     fn parse(s: &str) -> anyhow::Result<Self> {
+        if s.is_empty() {
+            anyhow::bail!("empty location: use `.` for the current directory");
+        }
         if let Some(rest) = s.strip_prefix("s3://") {
             let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
             if bucket.is_empty() {
@@ -1515,6 +1518,12 @@ mod tests {
             assert!(!Location::parse(path).expect(path).is_s3(), "{path}");
         }
         assert!(Location::parse("s3://b/k").unwrap().is_s3());
+    }
+
+    #[test]
+    fn location_refuses_an_empty_string() {
+        assert!(Location::parse("").is_err());
+        assert!(!Location::parse(".").unwrap().is_s3());
     }
 
     #[test]
