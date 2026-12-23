@@ -58,7 +58,8 @@ fn controls_and_unknown_variables_are_logged() {
     let out = cold_start_stdout(
         BIN,
         &[
-            ("CT_DEST_BUCKET", "dest"),
+            ("CT_DEST_BUCKET", "archive-bucket"),
+            ("CT_KEY_PREFIX", "filtered/"),
             ("CT_RULES_URI", "file:///nonexistent.yaml"),
             ("CT_SOURCE_BUCKETS", "trail-bucket"),
             ("CT_SOURCE_ALLOWED_BUCKETS", "typo"),
@@ -67,5 +68,7 @@ fn controls_and_unknown_variables_are_logged() {
     );
     assert!(out.contains("effective controls"), "{out}");
     assert!(out.contains("trail-bucket"), "{out}");
+    assert!(out.contains("archive-bucket"), "{out}");
+    assert!(out.contains("filtered/"), "{out}");
     assert!(out.contains("CT_SOURCE_ALLOWED_BUCKETS"), "{out}");
 }

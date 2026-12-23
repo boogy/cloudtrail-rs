@@ -21,6 +21,17 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    groups:
+      # init and analyze fail the scan when their versions differ.
+      codeql:
+        patterns:
+          - "github/codeql-action*"
+
+  # The compiler pinned in rust-toolchain.toml.
+  - package-ecosystem: rust-toolchain
+    directory: "/"
+    schedule:
+      interval: weekly
 
   # Docker base images — bumps the pinned digest on gcr.io/distroless/static-debian13.
   - package-ecosystem: docker

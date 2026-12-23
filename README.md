@@ -105,7 +105,7 @@ brew install boogy/tap/cloudtrail-rs
 Or build from source:
 
 ```sh
-cargo build --profile dist -p cloudtrail-rs
+cargo build --locked --profile dist -p cloudtrail-rs
 mkdir -p in out && cp your-cloudtrail-*.json.gz in/
 ./target/dist/cloudtrail-rs filter in/ out/ --rules examples/rules.example.yaml
 ```

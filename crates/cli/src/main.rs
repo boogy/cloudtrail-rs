@@ -144,6 +144,14 @@ impl Location {
                 bucket: bucket.to_string(),
                 prefix: prefix.to_string(),
             })
+        } else if s
+            .split_once("://")
+            .is_some_and(|(scheme, _)| is_uri_scheme(scheme))
+        {
+            anyhow::bail!(
+                "unsupported location {s:?}: use a local path or a lowercase s3:// URI (write a \
+                 local path that looks like a URI as ./…)"
+            );
         } else {
             Ok(Location::Local(PathBuf::from(s)))
         }
@@ -170,6 +178,12 @@ impl Location {
             Location::S3 { bucket, .. } => format!("s3://{bucket}/{key}"),
         }
     }
+}
+
+fn is_uri_scheme(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
 }
 
 /// One source object queued for filtering: `fetch` is the store key that reads
@@ -1481,6 +1495,17 @@ mod tests {
             single_dest_key(&dst("out/a.json.gz")).unwrap(),
             "out/a.json.gz"
         );
+    }
+
+    #[test]
+    fn location_refuses_an_unsupported_uri_scheme() {
+        for uri in ["S3://b/k", "s3a://b/k", "file:///tmp/out", "https://h/k"] {
+            assert!(Location::parse(uri).is_err(), "{uri}");
+        }
+        for path in ["out", "/tmp/out", "./S3://b/k", "/tmp/a://b", "://x"] {
+            assert!(!Location::parse(path).expect(path).is_s3(), "{path}");
+        }
+        assert!(Location::parse("s3://b/k").unwrap().is_s3());
     }
 
     #[test]

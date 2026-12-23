@@ -720,6 +720,12 @@ impl Document {
                 self.destination.bucket
             )));
         }
+        if self.destination.key_prefix.trim() != self.destination.key_prefix {
+            return Err(ConfigError::Parse(format!(
+                "destination.key_prefix {:?} is blank or padded with whitespace",
+                self.destination.key_prefix
+            )));
+        }
 
         if self.rules.uri.is_empty() {
             return Err(ConfigError::Parse(
@@ -975,6 +981,8 @@ impl Settings {
             include_key_regex = self.source.include_key_regex,
             exclude_key_regex = self.source.exclude_key_regex,
             source_owner = ?self.source.expected_bucket_owner,
+            destination_bucket = self.destination.bucket,
+            destination_key_prefix = ?self.destination.key_prefix,
             destination_owner = ?self.destination.expected_bucket_owner,
             rules_owner = ?self.rules_owner(),
             on_config_error = ?self.behavior.on_config_error,
@@ -1260,6 +1268,26 @@ mod tests {
                 .expect_err(bucket)
                 .to_string();
             assert!(err.contains("destination.bucket"), "{bucket:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn rejects_a_blank_or_padded_key_prefix() {
+        let parse = |prefix: &str| {
+            let env = env_map(&[
+                ("CT_DEST_BUCKET", "b"),
+                ("CT_SOURCE_BUCKETS", "trail"),
+                ("CT_RULES_URI", "file:///r.yaml"),
+                ("CT_KEY_PREFIX", prefix),
+            ]);
+            Settings::from_parts(None, &|k| env.get(k).cloned())
+        };
+        for prefix in [" ", " filtered/", "filtered/ ", "filtered/\n"] {
+            let err = parse(prefix).expect_err(prefix).to_string();
+            assert!(err.contains("destination.key_prefix"), "{prefix:?}: {err}");
+        }
+        for prefix in ["", "filtered/", "my logs/"] {
+            parse(prefix).expect(prefix);
         }
     }
 
