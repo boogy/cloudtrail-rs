@@ -130,12 +130,12 @@ sequenceDiagram
 
 ### Three evaluators, one production path
 
-`Engine` exposes three evaluators. Only the last one is used outside tests; the other two exist so the fast one can be checked.
+`Engine` exposes three evaluators. Callers outside tests use only the last one; the other two exist so the fast one can be checked.
 
 | Evaluator                 | Input          | Rule index | Projected parse | Used by                                       |
 | ------------------------- | -------------- | ---------- | --------------- | --------------------------------------------- |
 | `evaluate_linear(&Value)` | parsed `Value` | no         | no              | tests and benchmarks only                     |
-| `evaluate(&Value)`        | parsed `Value` | yes        | no              | tests and benchmarks only                     |
+| `evaluate(&Value)`        | parsed `Value` | yes        | no              | `evaluate_raw` fallback, tests, benchmarks    |
 | `evaluate_raw(&str)`      | raw JSON text  | yes        | yes             | **production** — `process::buffer` / `stream`, `cloudtrail-rs test` |
 
 Each rung adds exactly **one** optimization, which is the point: when they disagree, the disagreement localizes the defect. `evaluate_linear` vs `evaluate` isolates the rule index; `evaluate` vs `evaluate_raw` isolates the projection. A single fast path that returned a wrong answer would say nothing about which optimization broke.
