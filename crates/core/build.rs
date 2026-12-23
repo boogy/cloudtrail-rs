@@ -56,4 +56,8 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
+    // An edit in any crate makes the tree dirty.
+    if git(&["rev-parse", "--git-dir"]).is_some() {
+        println!("cargo:rerun-if-changed=..");
+    }
 }
