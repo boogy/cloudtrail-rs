@@ -313,6 +313,12 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    /// The permissions of a regular file at `key`, which its replacement keeps.
+    fn file_permissions(key: &str) -> Option<std::fs::Permissions> {
+        let meta = std::fs::symlink_metadata(key).ok()?;
+        meta.is_file().then(|| meta.permissions())
+    }
+
     fn io_error(key: &str, what: &str, e: std::io::Error) -> StoreError {
         if e.kind() == std::io::ErrorKind::NotFound {
             StoreError::NotFound {
@@ -379,7 +385,13 @@ impl ObjectStore for LocalObjectStore {
             .await
             .map_err(|e| Self::io_error(&partial, "create", e))?;
 
-        let copied = tokio::io::copy(&mut body, &mut file).await;
+        let copied = async {
+            if let Some(permissions) = Self::file_permissions(key) {
+                file.set_permissions(permissions).await?;
+            }
+            tokio::io::copy(&mut body, &mut file).await
+        }
+        .await;
         // Close before renaming: the rename must not race the last write.
         drop(file);
 
@@ -1637,6 +1649,30 @@ mod tests {
         content_type: "application/x-gzip",
         content_encoding: "gzip",
     };
+
+    #[tokio::test]
+    async fn local_put_keeps_the_mode_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("ct-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.json.gz");
+        for mode in [0o600, 0o640, 0o444] {
+            let _ = std::fs::remove_file(&out);
+            std::fs::write(&out, b"old").unwrap();
+            std::fs::set_permissions(&out, PermissionsExt::from_mode(mode)).unwrap();
+
+            LocalObjectStore
+                .put("", out.to_str().unwrap(), Bytes::from_static(b"new"), META)
+                .await
+                .unwrap();
+
+            assert_eq!(std::fs::read(&out).unwrap(), b"new");
+            let kept = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+            assert_eq!(kept, mode, "{kept:o} != {mode:o}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[tokio::test]
     async fn local_put_does_not_write_through_a_symlink_at_its_temp_name() {
