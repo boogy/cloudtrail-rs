@@ -69,6 +69,7 @@ cloudtrail-rs validate-settings examples/settings.example.yaml
 #   sqs.body_format:                   Auto
 #   destination.bucket:                YOUR-DESTINATION-BUCKET
 #   destination.key_prefix:            ""
+#   destination.include_source_bucket: false
 #   rules.uri:                         s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml
 #   source.allowed_buckets:            YOUR-CLOUDTRAIL-BUCKET
 #   source.include_key_regex:          \.json\.gz$

@@ -233,6 +233,7 @@ pub fn base_settings(dest_bucket: &str, rules_uri: String) -> Settings {
         destination: Destination {
             bucket: dest_bucket.to_string(),
             key_prefix: String::new(),
+            include_source_bucket: false,
             expected_bucket_owner: None,
         },
         processing: Processing::default(),

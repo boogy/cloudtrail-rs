@@ -1431,6 +1431,10 @@ async fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         settings.destination.key_prefix
     );
     report!(
+        "  destination.include_source_bucket: {}",
+        settings.destination.include_source_bucket
+    );
+    report!(
         "  rules.uri:                         {}",
         settings.rules.uri
     );

@@ -98,6 +98,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`cli filter` without `--settings` refuses to run while `CT_*` variables are set.** They apply only through `--settings`, so an exported `CT_SOURCE_BUCKETS`, `CT_DRY_RUN` or owner check was silently off.
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
 
+### Added
+
+- **`destination.include_source_bucket` / `CT_DEST_INCLUDE_SOURCE_BUCKET`** writes to `{key_prefix}{source bucket}/{source key}`. With several `source.allowed_buckets`, the same key in two of them was one destination object, and the later write replaced the earlier without an error. It is off by default, so existing keys do not change; the function warns at startup when several source buckets are set without it.
+
 ### Changed
 
 - **Stream mode is about 4.6x faster** (117 MB, 100,000 records: 2.26 s to 0.49 s). The JSON parser read the decompressed body one byte at a time.
