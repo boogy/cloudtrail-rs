@@ -62,7 +62,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Settings validation rejects a destination bucket that is also an allowed source bucket with an empty `destination.key_prefix`.** Every object from it would be refused as a self-trigger.
 - **A rule regex using `\<` or `\>` (word boundaries) is no longer indexed as a literal.** `^\<Foo$` was indexed under `<Foo`, so a record with `Foo` skipped the rule and was kept instead of dropped.
 - **`cli filter` refuses a source key that would collide on a local destination** (`a//b`, `a/./b`). It mapped onto the same file as `a/b` and silently overwrote it.
-- **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through.
+- **`cli filter` keeps `a\b.json.gz` and `a/b.json.gz` apart on Linux and macOS.** Both became the key `a/b.json.gz`, so with an `s3://` destination one overwrote the other and the run reported success.
+- **`cli filter` refuses an empty source or destination.** An unset shell variable as `dest` wrote a directory run into the current directory.
+- **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through. The new file keeps the permissions of the one it replaces.
 - **`cli test` reads a sample the way `filter` and the Lambdas do.** One record with a lone surrogate escape failed the whole sample, though the Lambda keeps it; it is now reported as kept and unparsable. A sample that is an array (`[[…]]`) was accepted, though the Lambda does not filter it.
 - **`cli filter` warns when records could not be parsed.** They are kept without applying any rule, and the summary counted them as ordinary kept records.
 - **`cli filter` skips non-regular files in a local source tree.** A FIFO hung the run.
@@ -116,6 +118,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Container images start.** `/bootstrap` was published without the executable bit, because workflow artifacts drop file modes. The release now also starts every image, on both architectures, before publishing.
 - **Buffer mode no longer accepts a top-level JSON array as an envelope.** `[[…]]` was filtered in buffer mode and unrecognized in stream mode; both now treat it as unrecognized.
 - **`ObjectsCopiedUnparsed` counts only completed copies.** A failed write was counted, then counted again on redelivery.
+- **A rule is indexed by any condition on `eventSource` or `eventName` that has literals.** Only the first was tried, so `absent: false` or an open-ended regex before an `any_of` on the same field left the rule in the `always` bucket and could fail `validate --max-unindexed`. The records dropped are the same.
 - `cli filter --settings` honours `processing.multipart_part_bytes`.
 - **`observability.log_level` / `CT_LOG_LEVEL` takes effect.** It was parsed and ignored. `debug` and `trace` apply to this project's code only.
 
