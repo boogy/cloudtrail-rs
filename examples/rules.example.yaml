@@ -231,7 +231,7 @@ rules:
   - name: Lambda Internal Operations
     matches:
       - field: eventName
-        regex: "^(GetFunction|GetLayerVersion|InvokeFunction)$"
+        regex: "^(GetFunction|GetFunction20150331v2|GetLayerVersion|InvokeFunction)$"
       - field: eventSource
         regex: "^lambda\\.amazonaws\\.com$"
       - field: userIdentity.invokedBy

@@ -25,11 +25,13 @@ use cloudtrail_rs_core::config::{
     Processing, ProcessingMode, RuleSet, Settings, Source,
 };
 use cloudtrail_rs_core::error::{CoreError, StoreError, error_chain};
-use cloudtrail_rs_core::filter::{Decision, Engine, LiteralValue};
+use cloudtrail_rs_core::filter::{Decision, Engine};
 use cloudtrail_rs_core::metrics::Metrics;
 use cloudtrail_rs_core::model::PutMeta;
 use cloudtrail_rs_core::ports::{ConfigSource, ObjectStore};
-use cloudtrail_rs_core::process::{DiscardStore, Outcome, RecordTally, buffer_run, stream_run};
+use cloudtrail_rs_core::process::{
+    DiscardStore, Outcome, RecordTally, buffer_run, for_each_record, stream_run,
+};
 use flate2::read::MultiGzDecoder;
 
 /// `println!`/`eprintln!` that ignore write errors: a closed pipe must not abort a batch.
@@ -509,15 +511,6 @@ async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()
     Ok(())
 }
 
-/// The envelope a decompressed CloudTrail sample must have. Parsed values
-/// rather than `buffer_run`'s raw text: `test` reports records individually
-/// and never re-emits them verbatim.
-#[derive(serde::Deserialize)]
-struct Sample {
-    #[serde(rename = "Records")]
-    records: Vec<LiteralValue>,
-}
-
 async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
     let (engine, _rule_set) = load_engine(rules_uri, None).await?;
 
@@ -527,19 +520,25 @@ async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
     MultiGzDecoder::new(gz_bytes.as_slice())
         .read_to_end(&mut decompressed)
         .with_context(|| format!("failed to decompress {sample_path:?}"))?;
-    let sample: Sample = serde_json::from_slice(&decompressed).with_context(|| {
-        format!("{sample_path:?} is not a valid {{\"Records\": [...]}} envelope")
-    })?;
+    let mut decisions = Vec::new();
+    for_each_record(&decompressed, |raw| {
+        decisions.push(engine.evaluate_raw(raw));
+    })
+    .with_context(|| format!("{sample_path:?} is not a valid {{\"Records\": [...]}} envelope"))?;
 
     let mut kept = 0usize;
     let mut dropped = 0usize;
-    for (i, LiteralValue(record)) in sample.records.iter().enumerate() {
-        match engine.evaluate(record) {
-            Decision::Keep => {
+    for (i, decision) in decisions.into_iter().enumerate() {
+        match decision {
+            Ok(Decision::Keep) => {
                 kept += 1;
                 report!("KEEP  record {}", i + 1);
             }
-            Decision::Drop { rule_idx } => {
+            Err(e) => {
+                kept += 1;
+                report!("KEEP  record {} (unparsable, no rule applied: {e})", i + 1);
+            }
+            Ok(Decision::Drop { rule_idx }) => {
                 dropped += 1;
                 report!(
                     "DROP  record {} (rule: \"{}\")",
@@ -1325,6 +1324,13 @@ async fn cmd_filter(
         snap.records_kept,
         snap.records_dropped
     );
+    if snap.parse_errors > 0 {
+        progress!(
+            stderr,
+            "warning: {} record(s) could not be parsed and were kept without applying any rule",
+            snap.parse_errors
+        );
+    }
 
     if !failures.is_empty() {
         progress!(stderr, "{} object(s) failed:", failures.len());
@@ -1471,9 +1477,22 @@ async fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Shows the S3 adapter's warnings, such as an upload that could not be aborted.
+fn init_tracing() {
+    tracing_subscriber::fmt()
+        .with_env_filter("cloudtrail_rs_aws=warn")
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .log_internal_errors(false)
+        .init();
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    init_tracing();
 
     let result = match cli.command {
         Command::Validate { uri, max_unindexed } => cmd_validate(&uri, max_unindexed).await,

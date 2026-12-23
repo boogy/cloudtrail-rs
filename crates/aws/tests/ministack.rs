@@ -622,12 +622,21 @@ impl ObjectStore for ResetFirstGetStream {
 }
 
 async fn dest_missing(s3: &aws_sdk_s3::Client, key: &str) -> bool {
-    s3.head_object()
+    let head = s3.head_object().bucket(DEST_BUCKET).key(key).send().await;
+    match head {
+        Ok(_) => false,
+        Err(e) if e.as_service_error().is_some_and(|e| e.is_not_found()) => true,
+        Err(e) => panic!("head_object({key}) failed: {e:?}"),
+    }
+}
+
+async fn clear_dest(s3: &aws_sdk_s3::Client, key: &str) {
+    s3.delete_object()
         .bucket(DEST_BUCKET)
         .key(key)
         .send()
         .await
-        .is_err()
+        .expect("clear the destination object");
 }
 
 /// Falsifiable: classify the reset as `CoreError::Gzip` and `on_parse_error:
@@ -655,7 +664,7 @@ async fn a_reset_mid_body_never_fails_open_against_real_s3() {
         .send()
         .await
         .expect("seed source object");
-    let _ = s3.delete_object().bucket(DEST_BUCKET).key(key).send().await;
+    clear_dest(&s3, key).await;
 
     let mut settings = base_settings(DEST_BUCKET, format!("ssm://{RULES_PARAM}"));
     settings.processing.stream_threshold_bytes = 50_000;
@@ -726,7 +735,7 @@ async fn a_genuinely_corrupt_object_still_fails_open_through_real_s3() {
         .send()
         .await
         .expect("seed source object");
-    let _ = s3.delete_object().bucket(DEST_BUCKET).key(key).send().await;
+    clear_dest(&s3, key).await;
 
     let mut settings = base_settings(DEST_BUCKET, format!("ssm://{RULES_PARAM}"));
     settings.processing.stream_threshold_bytes = 50_000;
@@ -770,10 +779,10 @@ async fn an_empty_source_object_fails_open_to_a_zero_byte_destination_object() {
         .send()
         .await
         .expect("seed empty source object");
-    let _ = s3.delete_object().bucket(DEST_BUCKET).key(key).send().await;
+    clear_dest(&s3, key).await;
 
     for mode in [ProcessingMode::Buffer, ProcessingMode::Stream] {
-        let _ = s3.delete_object().bucket(DEST_BUCKET).key(key).send().await;
+        clear_dest(&s3, key).await;
 
         let mut settings = base_settings(DEST_BUCKET, format!("ssm://{RULES_PARAM}"));
         settings.processing.mode = mode;

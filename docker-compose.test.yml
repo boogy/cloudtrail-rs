@@ -2,7 +2,7 @@ services:
   ministack:
     image: ministackorg/ministack:1.6.4@sha256:ed707ef229b63c780398228f8bd60d1c3fd537fdfc9aefbe69b515605abd4779
     ports:
-      - "4566:4566"
+      - "127.0.0.1:4566:4566"
     environment:
       - AWS_DEFAULT_REGION=us-east-1
       - AWS_ACCESS_KEY_ID=test
