@@ -165,7 +165,13 @@ pub async fn object_exists(client: &aws_sdk_s3::Client, bucket: &str, key: &str)
 /// Deletes `bucket`/`key` if present, so a rerun of the suite starts from a
 /// known state rather than inheriting the previous run's output.
 pub async fn delete_object(client: &aws_sdk_s3::Client, bucket: &str, key: &str) {
-    let _ = client.delete_object().bucket(bucket).key(key).send().await;
+    client
+        .delete_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("delete_object({bucket}/{key}) failed: {e:?}"));
 }
 
 /// Every key under `bucket`/`prefix`, following continuation tokens.
