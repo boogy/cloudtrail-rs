@@ -595,7 +595,7 @@ fn collect_local(
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .to_string_lossy()
-                .replace('\\', "/");
+                .replace(std::path::MAIN_SEPARATOR, "/");
             if keys.allows(&rel) {
                 out.push(SrcObject {
                     fetch: path.to_string_lossy().into_owned(),
@@ -1693,6 +1693,27 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn collect_local_keeps_a_backslash_in_a_unix_file_name() {
+        let dir = std::env::temp_dir().join(format!("ct-backslash-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a").join("b.json.gz"), b"x").unwrap();
+        std::fs::write(dir.join("a\\b.json.gz"), b"y").unwrap();
+        let keys = KeyFilter::compile(&Source {
+            include_key_regex: r"\.json\.gz$".to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let mut out = Vec::new();
+        collect_local(&dir, &dir, &keys, &mut out).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut rels: Vec<_> = out.iter().map(|o| o.rel.as_str()).collect();
+        rels.sort_unstable();
+        assert_eq!(rels, ["a/b.json.gz", "a\\b.json.gz"]);
     }
 
     #[test]
