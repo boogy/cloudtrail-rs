@@ -88,23 +88,23 @@ fn is_single_key(path: &Path, field: &str) -> bool {
     matches!(path.segments.as_slice(), [Segment::Key(k)] if k == field)
 }
 
-/// Literals a condition restricts `field` to, or `None` if it cannot be
-/// reduced. A negated condition never yields index keys: it says which values
+/// Literals from the first condition that restricts `field` to a known set, or
+/// `None` if no condition does. A negated condition never yields index keys: it says which values
 /// must NOT appear, which excludes nothing.
 fn index_literals(matches: &[CompiledMatch], field: &str) -> Option<Vec<String>> {
-    let m = matches
+    matches
         .iter()
-        .find(|m| !m.negate && is_single_key(&m.path, field))?;
-    match &m.op {
-        Op::Regex(re) => extract_literals(re.as_str()),
-        Op::Equals(s) => Some(vec![s.clone()]),
-        Op::AnyOf(set) => {
-            let mut v: Vec<String> = set.iter().cloned().collect();
-            v.sort();
-            Some(v)
-        }
-        Op::Absent(_) => None,
-    }
+        .filter(|m| !m.negate && is_single_key(&m.path, field))
+        .find_map(|m| match &m.op {
+            Op::Regex(re) => extract_literals(re.as_str()),
+            Op::Equals(s) => Some(vec![s.clone()]),
+            Op::AnyOf(set) => {
+                let mut v: Vec<String> = set.iter().cloned().collect();
+                v.sort();
+                Some(v)
+            }
+            Op::Absent(_) => None,
+        })
 }
 
 impl Engine {
@@ -522,6 +522,25 @@ rules:
         match engine.evaluate(&record) {
             Decision::Drop { rule_idx } => assert_eq!(rule_idx, idx),
             Decision::Keep => panic!("expected the record to be dropped by IAM Session Renewals"),
+        }
+    }
+
+    #[test]
+    fn a_condition_without_literals_does_not_hide_a_later_one_on_the_same_field() {
+        for first in ["absent: false", "regex: '^Dec.*'"] {
+            let yaml = format!(
+                "version: 2.0.0\nrules:\n  - name: r\n    matches:\n      - {{ field: eventName, {first} }}\n      - {{ field: eventName, any_of: [Decrypt] }}\n"
+            );
+            let engine = Engine::new(RuleSet::parse(yaml.as_bytes()).unwrap()).unwrap();
+            assert!(engine.always_rules().is_empty(), "{first}");
+            for name in ["Decrypt", "Describe", "Encrypt"] {
+                let record = serde_json::json!({ "eventName": name });
+                assert_eq!(
+                    engine.evaluate(&record),
+                    engine.evaluate_linear(&record),
+                    "{first} {name}"
+                );
+            }
         }
     }
 
