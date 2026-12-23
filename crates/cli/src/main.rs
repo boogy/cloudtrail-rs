@@ -135,6 +135,9 @@ enum Location {
 
 impl Location {
     fn parse(s: &str) -> anyhow::Result<Self> {
+        if s.is_empty() {
+            anyhow::bail!("empty location: use `.` for the current directory");
+        }
         if let Some(rest) = s.strip_prefix("s3://") {
             let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
             if bucket.is_empty() {
@@ -310,6 +313,12 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    /// The permissions of a regular file at `key`, which its replacement keeps.
+    fn file_permissions(key: &str) -> Option<std::fs::Permissions> {
+        let meta = std::fs::symlink_metadata(key).ok()?;
+        meta.is_file().then(|| meta.permissions())
+    }
+
     fn io_error(key: &str, what: &str, e: std::io::Error) -> StoreError {
         if e.kind() == std::io::ErrorKind::NotFound {
             StoreError::NotFound {
@@ -376,7 +385,13 @@ impl ObjectStore for LocalObjectStore {
             .await
             .map_err(|e| Self::io_error(&partial, "create", e))?;
 
-        let copied = tokio::io::copy(&mut body, &mut file).await;
+        let copied = async {
+            if let Some(permissions) = Self::file_permissions(key) {
+                file.set_permissions(permissions).await?;
+            }
+            tokio::io::copy(&mut body, &mut file).await
+        }
+        .await;
         // Close before renaming: the rename must not race the last write.
         drop(file);
 
@@ -595,7 +610,7 @@ fn collect_local(
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .to_string_lossy()
-                .replace('\\', "/");
+                .replace(std::path::MAIN_SEPARATOR, "/");
             if keys.allows(&rel) {
                 out.push(SrcObject {
                     fetch: path.to_string_lossy().into_owned(),
@@ -1518,6 +1533,12 @@ mod tests {
     }
 
     #[test]
+    fn location_refuses_an_empty_string() {
+        assert!(Location::parse("").is_err());
+        assert!(!Location::parse(".").unwrap().is_s3());
+    }
+
+    #[test]
     fn s3_objects_collide_only_within_one_bucket() {
         let loc = |s| Location::parse(s).unwrap();
         let (src, same, other) = (loc("s3://b/n/"), loc("s3://b/n/sub/"), loc("s3://c/n/sub/"));
@@ -1630,6 +1651,30 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn local_put_keeps_the_mode_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("ct-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.json.gz");
+        for mode in [0o600, 0o640, 0o444] {
+            let _ = std::fs::remove_file(&out);
+            std::fs::write(&out, b"old").unwrap();
+            std::fs::set_permissions(&out, PermissionsExt::from_mode(mode)).unwrap();
+
+            LocalObjectStore
+                .put("", out.to_str().unwrap(), Bytes::from_static(b"new"), META)
+                .await
+                .unwrap();
+
+            assert_eq!(std::fs::read(&out).unwrap(), b"new");
+            let kept = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+            assert_eq!(kept, mode, "{kept:o} != {mode:o}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn local_put_does_not_write_through_a_symlink_at_its_temp_name() {
         let dir = std::env::temp_dir().join(format!("ct-partial-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1693,6 +1738,27 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn collect_local_keeps_a_backslash_in_a_unix_file_name() {
+        let dir = std::env::temp_dir().join(format!("ct-backslash-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a").join("b.json.gz"), b"x").unwrap();
+        std::fs::write(dir.join("a\\b.json.gz"), b"y").unwrap();
+        let keys = KeyFilter::compile(&Source {
+            include_key_regex: r"\.json\.gz$".to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let mut out = Vec::new();
+        collect_local(&dir, &dir, &keys, &mut out).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut rels: Vec<_> = out.iter().map(|o| o.rel.as_str()).collect();
+        rels.sort_unstable();
+        assert_eq!(rels, ["a/b.json.gz", "a\\b.json.gz"]);
     }
 
     #[test]

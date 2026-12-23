@@ -62,7 +62,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Settings validation rejects a destination bucket that is also an allowed source bucket with an empty `destination.key_prefix`.** Every object from it would be refused as a self-trigger.
 - **A rule regex using `\<` or `\>` (word boundaries) is no longer indexed as a literal.** `^\<Foo$` was indexed under `<Foo`, so a record with `Foo` skipped the rule and was kept instead of dropped.
 - **`cli filter` refuses a source key that would collide on a local destination** (`a//b`, `a/./b`). It mapped onto the same file as `a/b` and silently overwrote it.
-- **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through.
+- **`cli filter` keeps `a\b.json.gz` and `a/b.json.gz` apart on Linux and macOS.** Both became the key `a/b.json.gz`, so with an `s3://` destination one overwrote the other and the run reported success.
+- **`cli filter` refuses an empty source or destination.** An unset shell variable as `dest` wrote a directory run into the current directory.
+- **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through. The new file keeps the permissions of the one it replaces.
 - **`cli filter` skips non-regular files in a local source tree.** A FIFO hung the run.
 - The Lambda container image runs as a non-root user (65532) outside Lambda.
 - **Stream mode stops reading the source when the upload fails.** It used to download and decompress the rest of the object first, which on a large object could run the Lambda into its timeout (failing a whole SQS batch instead of one item).
