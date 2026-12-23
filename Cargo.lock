@@ -942,9 +942,9 @@ dependencies = [
  "cloudtrail-rs-aws",
  "cloudtrail-rs-core",
  "flate2",
- "serde",
  "serde_json",
  "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]

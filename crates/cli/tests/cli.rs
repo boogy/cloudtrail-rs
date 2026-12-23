@@ -1,7 +1,7 @@
 //! End-to-end tests for the `cloudtrail-rs` binary, driven through
 //! `assert_cmd`: argument parsing, exit codes and stdout/stderr included.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1939,6 +1939,7 @@ fn filter_names_the_cause_of_a_failed_s3_read_in_every_mode() {
         let output = Command::cargo_bin("cloudtrail-rs")
             .unwrap()
             .env("AWS_ENDPOINT_URL", &endpoint)
+            .env_remove("AWS_ENDPOINT_URL_S3")
             .env("AWS_ACCESS_KEY_ID", "x")
             .env("AWS_SECRET_ACCESS_KEY", "x")
             .env("AWS_REGION", "us-east-1")
@@ -1958,4 +1959,190 @@ fn filter_names_the_cause_of_a_failed_s3_read_in_every_mode() {
         let _ = std::fs::remove_file(&settings);
         let _ = std::fs::remove_dir_all(&out_dir);
     }
+}
+
+const UNREADABLE_RECORD: &[u8] =
+    br#"{"Records":[{"eventName":"Decrypt"},{"eventName":"ConsoleLogin","x":"\uD800"}]}"#;
+
+#[test]
+fn test_command_keeps_a_record_it_cannot_parse_as_filter_does() {
+    let rules_path = drop_decrypt_rules("test-surrogate-rules");
+    let sample_path = temp_path("test-surrogate.json.gz");
+    std::fs::write(&sample_path, gzip_bytes(UNREADABLE_RECORD)).unwrap();
+
+    let output = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("test")
+        .arg(&rules_path)
+        .arg(&sample_path)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("DROP  record 1"), "{stdout}");
+    assert!(stdout.contains("KEEP  record 2 (unparsable"), "{stdout}");
+    assert!(stdout.contains("2 records, 1 kept"), "{stdout}");
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_file(&sample_path).unwrap();
+}
+
+#[test]
+fn test_command_refuses_a_sample_that_filter_does_not_recognize() {
+    let rules_path = drop_decrypt_rules("test-shape-rules");
+    let sample_path = temp_path("test-shape.json.gz");
+    for body in [
+        &br#"[[{"eventName":"Decrypt"}]]"#[..],
+        br#"{"Records":[],"Records":[]}"#,
+        br#"{"Records":{}}"#,
+        br#"{"records":[]}"#,
+        br#"{"Records":[]} x"#,
+        br#"{"Records":[{"eventName":"Decrypt"},"#,
+    ] {
+        std::fs::write(&sample_path, gzip_bytes(body)).unwrap();
+        let output = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .arg("test")
+            .arg(&rules_path)
+            .arg(&sample_path)
+            .output()
+            .unwrap();
+        let body = String::from_utf8_lossy(body);
+        assert!(!output.status.success(), "{body}");
+        assert!(output.stdout.is_empty(), "{body}");
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_file(&sample_path).unwrap();
+}
+
+#[test]
+fn filter_reports_records_it_could_not_parse() {
+    let rules_path = drop_decrypt_rules("filter-surrogate-rules");
+    let input_path = temp_path("filter-surrogate.json.gz");
+    let output_path = temp_path("filter-surrogate-out.json.gz");
+    for (body, warns) in [
+        (UNREADABLE_RECORD, true),
+        (br#"{"Records":[{"eventName":"ConsoleLogin"}]}"#, false),
+    ] {
+        std::fs::write(&input_path, gzip_bytes(body)).unwrap();
+        let output = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .arg("filter")
+            .arg(&input_path)
+            .arg(&output_path)
+            .arg("--rules")
+            .arg(&rules_path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            stderr.contains("warning: 1 record(s) could not be parsed"),
+            warns,
+            "{stderr}"
+        );
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_file(&input_path).unwrap();
+    std::fs::remove_file(&output_path).unwrap();
+}
+
+/// Accepts `CreateMultipartUpload` and answers 403 to every other request.
+fn s3_that_denies_parts_and_aborts() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if conn.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let (status, body) = if head.starts_with(b"POST") {
+                    (
+                        "200 OK",
+                        "<InitiateMultipartUploadResult><UploadId>UPID-42</UploadId></InitiateMultipartUploadResult>",
+                    )
+                } else {
+                    (
+                        "403 Forbidden",
+                        "<Error><Code>AccessDenied</Code><Message>no</Message></Error>",
+                    )
+                };
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = std::io::copy(&mut conn, &mut std::io::sink());
+            });
+        }
+    });
+    endpoint
+}
+
+#[test]
+fn filter_shows_a_multipart_upload_it_could_not_abort() {
+    let rules_path = drop_decrypt_rules("filter-abort-rules");
+    let settings_path = write_settings(
+        "filter-abort.yaml",
+        "version: 1\nsource:\n  allowed_buckets: [trail-bucket]\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\nprocessing:\n  mode: stream\n  multipart_part_bytes: 5242880\n",
+    );
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let records: Vec<String> = (0..900)
+        .map(|_| {
+            let noise: String = (0..1_000)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    format!("{x:016x}")
+                })
+                .collect();
+            format!(r#"{{"eventName":"ConsoleLogin","x":"{noise}"}}"#)
+        })
+        .collect();
+    let input_path = temp_path("filter-abort.json.gz");
+    let body = format!(r#"{{"Records":[{}]}}"#, records.join(","));
+    std::fs::write(&input_path, gzip_stored(body.as_bytes())).unwrap();
+
+    let output = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(&input_path)
+        .arg("s3://dest-bucket/out.json.gz")
+        .arg("--rules")
+        .arg(&rules_path)
+        .arg("--settings")
+        .arg(&settings_path)
+        .env("AWS_ENDPOINT_URL", s3_that_denies_parts_and_aborts())
+        .env_remove("AWS_ENDPOINT_URL_S3")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_REGION", "us-east-1")
+        .env("AWS_CONFIG_FILE", "/dev/null")
+        .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+        .env_remove("AWS_PROFILE")
+        .env_remove("AWS_SESSION_TOKEN")
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("failed to abort multipart upload"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("UPID-42"), "{stderr}");
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_file(&settings_path).unwrap();
+    std::fs::remove_file(&input_path).unwrap();
 }
