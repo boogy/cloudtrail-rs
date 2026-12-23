@@ -475,7 +475,7 @@ async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()
 }
 
 /// The envelope a decompressed CloudTrail sample must have. Parsed values
-/// rather than `buffer_run`'s `RawValue`: `test` reports records individually
+/// rather than `buffer_run`'s raw text: `test` reports records individually
 /// and never re-emits them verbatim.
 #[derive(serde::Deserialize)]
 struct Sample {

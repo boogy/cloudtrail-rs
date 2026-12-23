@@ -4,6 +4,7 @@
 
 mod buffer;
 mod discard;
+mod raw_text;
 mod stream;
 mod tally;
 

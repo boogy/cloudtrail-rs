@@ -1,7 +1,7 @@
 //! Buffer-mode processing: decompress the whole object into memory, filter
 //! record-by-record, and gzip the survivors back out as one buffer.
 //!
-//! Zero re-serialization: each `Records` element is read as a `&RawValue`, so a
+//! Zero re-serialization: each `Records` element is read as a `RawText`, so a
 //! surviving record's original byte slice is what gets written out.
 
 use std::io::{Read, Write};
@@ -11,12 +11,12 @@ use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use serde::de::{self, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::value::RawValue;
 
 use crate::config::Processing;
 use crate::error::CoreError;
 use crate::filter::{Decision, Engine};
 use crate::process::RecordTally;
+use crate::process::raw_text::RawText;
 
 /// Result of running one object's body through `buffer_run` (or, later,
 /// `stream_run`).
@@ -148,8 +148,8 @@ impl<'de> Visitor<'de> for RecordsSeed<'_, '_> {
     where
         A: SeqAccess<'de>,
     {
-        while let Some(raw) = seq.next_element::<&RawValue>()? {
-            self.0.filter(raw.get());
+        while let Some(RawText(raw)) = seq.next_element::<RawText<&str>>()? {
+            self.0.filter(raw);
         }
         Ok(())
     }
@@ -296,7 +296,7 @@ impl<'de> Visitor<'de> for ShapeVisitor {
         A: SeqAccess<'de>,
     {
         if self.records {
-            while seq.next_element::<&RawValue>()?.is_some() {}
+            while seq.next_element::<RawText<&str>>()?.is_some() {}
         } else {
             while seq.next_element::<IgnoredAny>()?.is_some() {}
         }
@@ -336,7 +336,7 @@ impl<'de> de::DeserializeSeed<'de> for RecordsShape {
     }
 }
 
-/// Buffer-mode entry point: `MultiGzDecoder` → each `&RawValue` → evaluate →
+/// Buffer-mode entry point: `MultiGzDecoder` → each `RawText` → evaluate →
 /// append surviving raw slices → gzip out as `Outcome::Written(Some(bytes))`.
 /// `max_object_bytes` bounds the decompressed size; exceeding it is an `Err`.
 ///

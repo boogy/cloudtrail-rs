@@ -48,6 +48,33 @@ async fn some_records_dropped() {
 }
 
 #[tokio::test]
+async fn a_record_keyed_by_the_serde_json_raw_value_token_does_not_fail_the_object() {
+    for key in [
+        "$serde_json::private::RawValue",
+        r"\u0024serde_json::private::RawValue",
+    ] {
+        for value in [
+            format!(r#"{{"{key}":"x"}}"#),
+            format!(r#"[{{"a":{{"{key}":{{"b":1}}}}}}]"#),
+        ] {
+            let record = format!(r#"{{"eventName":"PutItem","requestParameters":{value}}}"#);
+            let body = format!(
+                r#"{{"Records":[{{"eventName":"StopLogging"}},{{"eventName":"Decrypt"}},{record}]}}"#
+            );
+            assert_parity(
+                &record,
+                &gzip(body.as_bytes()),
+                &drop_decrypt_engine(),
+                Verdict::Written(format!(
+                    r#"{{"Records":[{{"eventName":"StopLogging"}},{record}]}}"#
+                )),
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn every_record_dropped_writes_nothing() {
     assert_parity(
         "all records match the drop rule",

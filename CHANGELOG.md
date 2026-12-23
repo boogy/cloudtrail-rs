@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **One crafted record can no longer make a whole log file unparsable.** `serde_json` 1.0.157's `RawValue` rejects any record holding an object whose first key is `$serde_json::private::RawValue`. The file was then copied unfiltered, or not delivered under `on_parse_error: error`. Records are now captured without `RawValue`, which also saves buffer mode a second scan of each one. No release was affected.
 - **BREAKING: settings validation rejects a `source.exclude_key_regex` that matches every CloudTrail log key the include allows** (`\.json\.gz$`, `AWSLogs/`, `/CloudTrail`). Every log was skipped while its event was acknowledged. To process only other keys, narrow `include_key_regex`.
 - **BREAKING: settings validation rejects a `source.include_key_regex` or `exclude_key_regex` that starts or ends with whitespace.** A trailing newline (a YAML `|` block) made the include match nothing, so every log was skipped.
 - **`validate-settings` without a path loads the file `SETTINGS_URI` names**, as the Lambdas do. It ignored the variable and could approve settings the Lambda would not use. `filter` without `--settings` now refuses `SETTINGS_URI`, as it does `CT_*`.
