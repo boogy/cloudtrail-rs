@@ -7,6 +7,7 @@
 //! dev-dependency is the only way to share code across crate boundaries.
 #![forbid(unsafe_code)]
 
+pub mod capture;
 pub mod fixtures;
 pub mod ministack;
 pub mod runtime_api;
@@ -22,4 +23,5 @@ pub mod runtime_api;
 /// content itself: deep dot paths, unresolvable leaves, byte-exact survival.
 pub use cloudtrail_rs_core::testing::corpus;
 
+pub use capture::capture_request;
 pub use runtime_api::{FakeRuntimeApi, LambdaProcess, Outcome, cold_start_stdout};
