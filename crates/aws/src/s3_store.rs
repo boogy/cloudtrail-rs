@@ -127,12 +127,15 @@ impl S3ObjectStore {
                     keys.push(k.to_string());
                 }
             }
-            match out.next_continuation_token() {
-                Some(token) if out.is_truncated() == Some(true) => {
-                    continuation = Some(token.to_string());
-                }
-                _ => break,
+            if out.is_truncated() != Some(true) {
+                break;
             }
+            let token = out.next_continuation_token().ok_or_else(|| {
+                StoreError::Backend(format!(
+                    "incomplete listing of s3://{bucket}/{prefix}: truncated page without a continuation token"
+                ))
+            })?;
+            continuation = Some(token.to_string());
         }
         Ok(keys)
     }
@@ -589,6 +592,24 @@ mod tests {
             keys,
             vec!["logs/a.json.gz", "logs/b.json.gz", "logs/c.json.gz"]
         );
+    }
+
+    #[tokio::test]
+    async fn list_keys_refuses_a_truncated_page_without_a_token() {
+        use aws_sdk_s3::operation::list_objects_v2::ListObjectsV2Output;
+        use aws_sdk_s3::types::Object;
+
+        let page = mock!(Client::list_objects_v2).then_output(|| {
+            ListObjectsV2Output::builder()
+                .contents(Object::builder().key("logs/a.json.gz").build())
+                .is_truncated(true)
+                .build()
+        });
+        let store = S3ObjectStore::from_client(mock_client!(aws_sdk_s3, [&page]));
+
+        let err = store.list_keys("b", "logs/").await.unwrap_err();
+
+        assert!(err.to_string().contains("incomplete"), "{err}");
     }
 
     #[tokio::test]
