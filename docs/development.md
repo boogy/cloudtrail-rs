@@ -55,6 +55,7 @@ make install-tools
 | `version-check`                   | Fail if crates disagree, or if `TAG` != the workspace version (release gate).      |
 | `bump`                            | `make bump VERSION=1.2.3` — set the workspace version + refresh `Cargo.lock`.      |
 | `tag`                             | Tag merged `main` with the workspace version; refuses to tag off `main`.           |
+| `is-latest`                       | Print whether `TAG` is the highest non-prerelease version tag on origin.           |
 | `release-musl`                    | Local static-musl `dist`-profile build of the whole workspace for one target.      |
 | `validate`                        | Validate the example ruleset (prints always-bucket warnings).                      |
 | `sample`                          | Show KEEP/DROP breakdown for the sample fixture.                                   |
@@ -63,7 +64,8 @@ make install-tools
 | `update` / `upgrade` / `outdated` | Dependency maintenance.                                                            |
 | `install-tools`                   | Install every dev/release tool + rustup targets and components.                    |
 | `clean`                           | Remove the `target/` build directory.                                              |
-| `tree-features`                   | Prove `lambda-s3` pulls in no other decoder feature (expect 0).                    |
+| `tree-features`                   | Prove each Lambda binary pulls in exactly one decoder feature.                     |
+| `core-no-aws`                     | Prove `crates/core` has no AWS dependency.                                         |
 
 ## Integration tests (MiniStack)
 
