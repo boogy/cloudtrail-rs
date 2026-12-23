@@ -25,13 +25,14 @@ changelog:
     - title: 📝 Documentation
       labels:
         - documentation
+    # Must precede CI / Build: a dependency PR also carries `build`.
+    - title: 📦 Dependencies
+      labels:
+        - dependencies
     - title: 🔧 CI / Build
       labels:
         - ci
         - build
-    - title: 📦 Dependencies
-      labels:
-        - dependencies
     - title: Other Changes
       labels:
         - "*"
