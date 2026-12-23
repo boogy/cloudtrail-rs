@@ -3,7 +3,7 @@
 //!
 //! Three concurrent pieces joined with `tokio::join!`: `pump_input` bridges the
 //! async input onto a channel, `extract_records` (`spawn_blocking`) decompresses
-//! and streams `Records` elements out as owned `Box<RawValue>`, and the
+//! and streams `Records` elements out as owned `RawText`, and the
 //! `processing` block evaluates them and feeds `put_stream`'s body reader.
 //!
 //! The encoder is never `.flush()`ed — that would insert a DEFLATE sync-flush
@@ -29,10 +29,10 @@ use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 #[cfg(all(test, feature = "testing"))]
 use serde_json::Value;
-use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tokio::sync::mpsc;
 
+use super::raw_text::RawText;
 use super::{Outcome, RecordTally};
 use crate::config::Processing;
 use crate::error::{CoreError, StoreError};
@@ -62,7 +62,7 @@ type ByteMsg = io::Result<Bytes>;
 /// One message from the blocking record-extraction task to the async
 /// processing block.
 enum StreamMsg {
-    Record(Box<RawValue>),
+    Record(Box<str>),
     Finished(FinishKind),
 }
 
@@ -271,7 +271,7 @@ async fn pump_input(
     }
 }
 
-/// Streams the `Records` array's elements over `tx` as owned `Box<RawValue>`s
+/// Streams the `Records` array's elements over `tx` as owned `RawText`s
 /// without materializing the array. Returns whether a `Records` array was
 /// present and of array shape.
 struct RecordsSeed<'a> {
@@ -310,7 +310,7 @@ impl<'de> Visitor<'de> for RecordsVisitor<'_> {
         A: SeqAccess<'de>,
     {
         self.budget.start_held();
-        while let Some(record) = seq.next_element::<Box<RawValue>>()? {
+        while let Some(RawText(record)) = seq.next_element::<RawText<Box<str>>>()? {
             if self.tx.blocking_send(StreamMsg::Record(record)).is_err() {
                 return Err(de::Error::custom("stream_run: record consumer gone"));
             }
@@ -541,7 +541,7 @@ pub async fn stream_run(
             match raw_rx.recv().await {
                 Some(StreamMsg::Record(raw)) => {
                     tally.record_in();
-                    let text = raw.get();
+                    let text = &*raw;
                     let keep = match engine.evaluate_raw(text) {
                         Ok(Decision::Keep) => true,
                         Ok(Decision::Drop { rule_idx }) => {

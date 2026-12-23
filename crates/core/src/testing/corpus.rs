@@ -1,7 +1,7 @@
 //! A realistic CloudTrail corpus, kept as **verbatim source text** rather than
 //! `serde_json::json!` values.
 //!
-//! Both modes copy a surviving record with `RawValue::get()` — the original
+//! Both modes copy a surviving record as raw text — the original
 //! bytes, never re-serialized. A corpus built from `json!` + `to_string()` is
 //! pre-normalized by serde and could not detect a regression that re-serializes
 //! instead of copying, so the records here are compact single-line JSON with
@@ -150,7 +150,7 @@ pub const RECORDS: &[CorpusRecord] = &[
         notes: "Numbers a re-serializer would rewrite: a trailing-zero float, \
                 an exponent, negative zero, a high-precision decimal, and an \
                 integer past f64's exact range. serde_json normalizes several \
-                of these; RawValue must not touch any.",
+                of these; the raw copy must not touch any.",
         event_id: "4f7b0d26-9c58-4e13-a740-2b9d6f8c1e07",
         request_id: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
         json: r#"{"eventVersion":"1.09","userIdentity":{"type":"AWSService","invokedBy":"monitoring.amazonaws.com"},"eventTime":"2026-07-29T09:19:07Z","eventSource":"cloudwatch.amazonaws.com","eventName":"PutMetricData","awsRegion":"eu-west-1","sourceIPAddress":"monitoring.amazonaws.com","userAgent":"monitoring.amazonaws.com","requestParameters":{"namespace":"Prod/Checkout","metricData":[{"metricName":"Latency","value":1.0,"unit":"Milliseconds"},{"metricName":"Ratio","value":1.5e-7,"unit":"None"},{"metricName":"Drift","value":-0.0,"unit":"None"},{"metricName":"Precise","value":0.1000000000000000055511151231257827,"unit":"None"},{"metricName":"Counter","value":9007199254740993,"unit":"Count"}]},"responseElements":null,"requestID":"5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d","eventID":"4f7b0d26-9c58-4e13-a740-2b9d6f8c1e07","readOnly":false,"eventType":"AwsApiCall","managementEvent":false,"recipientAccountId":"123456789012","eventCategory":"Data"}"#,
