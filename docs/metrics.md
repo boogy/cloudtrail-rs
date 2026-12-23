@@ -26,7 +26,7 @@ sum(RuleDrops) == RecordsDropped
 
 Both hold per invocation, in **both** buffer and stream mode, and both are asserted on every case in `crates/core/tests/mode_parity.rs` (the first also by `MetricSnapshot::records_balance()`). The first is the single strongest data-loss check available from outside the process: if it breaks, records entered the pipeline and were neither written nor accounted for as filtered. The second says the same thing one level down — every drop is attributable to the rule that caused it.
 
-`RecordsIn` is counted only once an object's `Records` array has actually been recognised — an object that fails to parse contributes to `ParseErrors` / `UnrecognizedObjects` / `ObjectsCopiedUnparsed` / `ObjectsFailed`, never to a lopsided balance.
+`RecordsIn` is counted only once an object's `Records` array has actually been recognised — an object that fails to parse contributes to `UnrecognizedObjects` / `ObjectsCopiedUnparsed` / `ObjectsFailed`, never to a lopsided balance.
 
 ## Metric reference
 

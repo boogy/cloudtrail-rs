@@ -85,6 +85,19 @@ mod tests {
     use aws_smithy_mocks::{RuleMode, mock, mock_client};
     use aws_smithy_types::DateTime;
 
+    #[test]
+    fn the_client_has_the_config_timeouts() {
+        let conf = SdkConfig::builder()
+            .behavior_version(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new("us-east-1"))
+            .build();
+        let source = SsmConfigSource::new(&conf, "/ct/rules");
+        assert_eq!(
+            source.client.config().timeout_config(),
+            Some(&config_timeouts())
+        );
+    }
+
     async fn tags_of(version: i64, modified_secs: i64) -> (VersionTag, VersionTag) {
         let rule = mock!(Client::get_parameter)
             .match_requests(|r| r.name() == Some("/ct/rules") && r.with_decryption() == Some(true))
