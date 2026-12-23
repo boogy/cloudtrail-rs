@@ -132,6 +132,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Images are signed but not attested; only release archives are. The README said otherwise.
 - `SETTINGS_URI` supports only `file://`; `s3://` and `ssm://` never worked.
 - Source builds use the `dist` profile; `--release` is an unoptimized CI profile.
+- **The example rule for internal Lambda calls matches `GetFunction20150331v2`**, the name CloudTrail records for `GetFunction`. It kept those events.
 - The settings example said a dry run forwards everything; it writes nothing. Removed the CLI container image, which is not published.
 
 ## [0.6.3] - 2026-09-05
