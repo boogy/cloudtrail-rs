@@ -560,6 +560,14 @@ fn shipped_example_keeps_security_evidence() {
         ),
         ("Automated Tool Describe Operations", describe.clone()),
         (
+            "Lambda Internal Operations",
+            with(
+                call("lambda.amazonaws.com", "GetFunction20150331v2", "app"),
+                "/userIdentity/invokedBy",
+                json!("lambda.amazonaws.com"),
+            ),
+        ),
+        (
             "Lambda CloudWatch Logs",
             call("logs.amazonaws.com", "PutLogEvents", "api-handler-role"),
         ),
