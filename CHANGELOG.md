@@ -116,7 +116,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`ObjectsCopiedUnparsed` counts only completed copies.** A failed write was counted, then counted again on redelivery.
 - **A rule is indexed by any condition on `eventSource` or `eventName` that has literals.** Only the first was tried, so `absent: false` or an open-ended regex before an `any_of` on the same field left the rule in the `always` bucket and could fail `validate --max-unindexed`. The records dropped are the same.
 - `cli filter --settings` honours `processing.multipart_part_bytes`.
-- **The example rule for internal Lambda calls matches `GetFunction20150331v2`**, the name CloudTrail records for `GetFunction`. It kept those events.
 - **`observability.log_level` / `CT_LOG_LEVEL` takes effect.** It was parsed and ignored. `debug` and `trace` apply to this project's code only.
 
 ### Documentation
@@ -128,6 +127,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Images are signed but not attested; only release archives are. The README said otherwise.
 - `SETTINGS_URI` supports only `file://`; `s3://` and `ssm://` never worked.
 - Source builds use the `dist` profile; `--release` is an unoptimized CI profile.
+- **The example rule for internal Lambda calls matches `GetFunction20150331v2`**, the name CloudTrail records for `GetFunction`. It kept those events.
 - The settings example said a dry run forwards everything; it writes nothing. Removed the CLI container image, which is not published.
 
 ## [0.6.3] - 2026-09-05
