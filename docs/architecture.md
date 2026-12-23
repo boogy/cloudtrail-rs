@@ -207,8 +207,8 @@ sequenceDiagram
     Note over M: full-vCPU burst, runs once per container
     M->>M: Settings::load() — SETTINGS_URI + CT_* env
     M->>M: init_tracing() — JSON subscriber at log_level, exactly once
-    M->>M: aws_config::load_defaults() — credential chain
-    M->>M: S3ObjectStore::new() — client + TLS pool (rustls/ring)
+    M->>M: load_aws_config() — ring HTTP client + credential chain
+    M->>M: S3ObjectStore::from_settings() — client + TLS pool (rustls/ring)
     M->>M: build the one compiled-in EventDecoder
     M->>M: build ConfigSource for rules.uri scheme
     M->>M: Metrics::default() + MetricsSink
@@ -224,8 +224,8 @@ What `main` does in that window, in order:
 
 1. `Settings::load()` — parses `SETTINGS_URI` (if any) plus every `CT_*` env var, once.
 2. `init_tracing()` — sets up the `tracing_subscriber` JSON registry at `observability.log_level` (must happen exactly once; re-initializing per-invocation panics or double-logs). A settings error is returned only after this, so the version line is always logged first.
-3. `aws_config::load_defaults(...)` — resolves the credential chain once.
-4. `S3ObjectStore::new(&sdk_conf)` — builds the S3 client and its TLS connection pool (rustls/ring handshake cost paid once, not per object).
+3. `load_aws_config(...)` — sets up the credential chain once, with the ring HTTP client attached. Plain `aws_config::load_defaults` panics in this workspace (see `crates/aws/src/http_client.rs`).
+4. `S3ObjectStore::from_settings(&sdk_conf, ...)` — builds the S3 client and its TLS connection pool (rustls/ring handshake cost paid once, not per object).
 5. The one compiled-in `EventDecoder` is constructed.
 6. The `ConfigSource` matching `rules.uri`'s scheme is built.
 7. `Metrics::default()` — process-lived atomic counters, held across invocations by `Arc`.

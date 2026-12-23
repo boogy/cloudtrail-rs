@@ -1,6 +1,6 @@
 # Rules
 
-The rules document lists exclusion rules. A CloudTrail record is **dropped** when it matches any rule; a rule matches when **all** of its `matches[]` conditions match. Rules that survive filtering are written to the destination.
+The rules document lists exclusion rules. A CloudTrail record is **dropped** when it matches any rule; a rule matches when **all** of its `matches[]` conditions match. Records that survive filtering are written to the destination.
 
 - [Evaluation model](#evaluation-model)
 - [Schema](#schema)

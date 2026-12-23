@@ -46,11 +46,14 @@ fn main() {
     println!("cargo:rustc-env=CLOUDTRAIL_RS_BUILD_GIT_SHA={sha}");
     println!("cargo:rustc-env=CLOUDTRAIL_RS_BUILD_LONG={version} ({sha})");
 
-    // `--git-path HEAD` resolves correctly inside a git worktree; the printed
-    // path is relative to this crate dir, which is what cargo expects.
     println!("cargo:rerun-if-env-changed=CLOUDTRAIL_RS_VERSION");
     println!("cargo:rerun-if-env-changed=CLOUDTRAIL_RS_GIT_SHA");
-    if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
-        println!("cargo:rerun-if-changed={head}");
+    // A commit or tag changes a ref, not HEAD; cargo reruns every time for a missing path.
+    for name in ["HEAD", "packed-refs", "refs/heads", "refs/tags"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", name])
+            && std::path::Path::new(&path).exists()
+        {
+            println!("cargo:rerun-if-changed={path}");
+        }
     }
 }
