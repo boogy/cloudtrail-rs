@@ -83,7 +83,7 @@ Exit code is non-zero on any validation failure, with the offending key named in
 
 ## `test <rules> <sample.json.gz>`
 
-Evaluates every record in a decompressed CloudTrail sample against the compiled ruleset and reports KEEP/DROP (with the dropping rule's name) per record, plus a kept/dropped summary — useful for spotting a rule that never fires (a YAML-quoting bug, a typo'd `field_name`, etc.) before it ships.
+Evaluates every record in a decompressed CloudTrail sample against the compiled ruleset and reports KEEP/DROP (with the dropping rule's name) per record, plus a kept/dropped summary — useful for spotting a rule that never fires (a YAML-quoting bug, a typo'd `field_name`, etc.) before it ships. A record that cannot be parsed is kept, as in the Lambda, and marked `unparsable`.
 
 ```sh
 cloudtrail-rs test examples/rules.example.yaml sample-cloudtrail-log.json.gz

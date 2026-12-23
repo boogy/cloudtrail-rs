@@ -63,6 +63,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A rule regex using `\<` or `\>` (word boundaries) is no longer indexed as a literal.** `^\<Foo$` was indexed under `<Foo`, so a record with `Foo` skipped the rule and was kept instead of dropped.
 - **`cli filter` refuses a source key that would collide on a local destination** (`a//b`, `a/./b`). It mapped onto the same file as `a/b` and silently overwrote it.
 - **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through.
+- **`cli test` reads a sample the way `filter` and the Lambdas do.** One record with a lone surrogate escape failed the whole sample, though the Lambda keeps it; it is now reported as kept and unparsable. A sample that is an array (`[[…]]`) was accepted, though the Lambda does not filter it.
+- **`cli filter` warns when records could not be parsed.** They are kept without applying any rule, and the summary counted them as ordinary kept records.
 - **`cli filter` skips non-regular files in a local source tree.** A FIFO hung the run.
 - The Lambda container image runs as a non-root user (65532) outside Lambda.
 - **Stream mode stops reading the source when the upload fails.** It used to download and decompress the rest of the object first, which on a large object could run the Lambda into its timeout (failing a whole SQS batch instead of one item).
@@ -106,7 +108,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **BREAKING: an unknown `observability.log_level` / `CT_LOG_LEVEL` is an error.** Accepted: `trace`, `debug`, `info`, `warn`, `error`, in any case.
 - **BREAKING: a `rules.uri` without a supported scheme fails settings validation**, instead of every cold start. This includes `cli filter --settings`.
 - **`cli validate-settings` prints the security controls**: `allowed_buckets`, the three `expected_bucket_owner` values, `dry_run` and `on_config_error`.
-- A failed multipart abort is logged.
+- A failed multipart abort is logged, by the CLI too (on stderr, with the upload ID).
 - Dependencies refreshed (`cargo update`); GitHub Action pins and the distroless base digest moved to their latest releases.
 
 ### Fixed
