@@ -116,6 +116,7 @@ mod tests {
     use cloudtrail_rs_aws::DEFAULT_MULTIPART_PART_BYTES;
     use cloudtrail_rs_core::config::Settings;
     use cloudtrail_rs_testkit::capture_request;
+    use std::time::Duration;
 
     /// A bare `SdkConfig` is enough: `build_store` only builds a client from
     /// it, no network call happens.
@@ -173,7 +174,9 @@ mod tests {
         let source = build_config_source(&settings, &conf).expect("config source");
         source.fetch().await.expect_err("the endpoint answers 403");
 
-        let head = request.join().expect("captured request");
+        let head = request
+            .recv_timeout(Duration::from_secs(10))
+            .expect("captured request");
         assert!(
             head.contains("x-amz-expected-bucket-owner: 333333333333"),
             "{head}"
