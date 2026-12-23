@@ -4,6 +4,7 @@
 //! [`parse_s3_notification`]; `S3EventDecoder` itself is gated behind
 //! `decode-s3` so it never ships in a `decode-sns`-only binary.
 
+use crate::decode::object_ref;
 use crate::error::DecodeError;
 use crate::model::ObjectRef;
 use percent_encoding::percent_decode_str;
@@ -86,15 +87,14 @@ struct S3Object {
 /// whether any record was skipped that way, which is how `sqs.rs` tells an
 /// all-delete notification from a genuinely objectless one.
 pub(crate) fn parse_s3_notification(payload: &[u8]) -> Result<(Vec<ObjectRef>, bool), DecodeError> {
-    let value: serde_json::Value =
-        serde_json::from_slice(payload).map_err(|e| DecodeError::InvalidPayload(e.to_string()))?;
+    let value: serde_json::Value = serde_json::from_slice(payload).map_err(DecodeError::invalid)?;
 
     if value.get("Event").and_then(|e| e.as_str()) == Some("s3:TestEvent") {
         return Ok((Vec::new(), false));
     }
 
     let notification: S3Notification =
-        serde_json::from_value(value).map_err(|e| DecodeError::InvalidPayload(e.to_string()))?;
+        serde_json::from_value(value).map_err(DecodeError::invalid)?;
 
     let mut objects = Vec::with_capacity(notification.records.len());
     let mut skipped = false;
@@ -109,11 +109,11 @@ pub(crate) fn parse_s3_notification(payload: &[u8]) -> Result<(Vec<ObjectRef>, b
             );
             continue;
         }
-        objects.push(ObjectRef {
-            bucket: r.s3.bucket.name,
-            key: decode_form_urlencoded_key(&r.s3.object.key)?,
-            size: r.s3.object.size,
-        });
+        objects.push(object_ref(
+            r.s3.bucket.name,
+            decode_form_urlencoded_key(&r.s3.object.key)?,
+            r.s3.object.size,
+        )?);
     }
     Ok((objects, skipped))
 }
@@ -150,7 +150,7 @@ pub(crate) fn decode_form_urlencoded_key(key: &str) -> Result<String, DecodeErro
     percent_decode_str(&plus_decoded)
         .decode_utf8()
         .map(|s| s.into_owned())
-        .map_err(|e| DecodeError::InvalidPayload(e.to_string()))
+        .map_err(DecodeError::invalid)
 }
 
 #[cfg(all(test, feature = "decode-s3"))]
@@ -316,5 +316,43 @@ mod tests {
             err.to_string().contains("Records"),
             "the error must name the missing field, got: {err}"
         );
+    }
+
+    #[test]
+    fn a_wrongly_typed_string_is_not_quoted_whole_in_the_error() {
+        let long = "A".repeat(100_000);
+        for payload in [
+            format!(r#""{long}""#),
+            format!(r#"{{"Records":"{long}"}}"#),
+            format!(r#"{{"Records":[{{"s3":"{long}"}}]}}"#),
+        ] {
+            let err = S3EventDecoder::new()
+                .decode(payload.as_bytes())
+                .unwrap_err();
+            assert!(err.to_string().len() < 1024, "{}", err.to_string().len());
+        }
+    }
+
+    #[test]
+    fn bucket_and_key_are_held_to_the_s3_length_limits_after_url_decoding() {
+        let decode = |bucket: &str, key: &str| {
+            let payload = format!(
+                r#"{{"Records":[{{"s3":{{"bucket":{{"name":"{bucket}"}},"object":{{"key":"{key}"}}}}}}]}}"#
+            );
+            S3EventDecoder::new().decode(payload.as_bytes())
+        };
+        let (bucket, key) = ("b".repeat(255), "%3D".repeat(1024));
+        assert_eq!(
+            decode(&bucket, &key).unwrap()[0].objects[0].key,
+            "=".repeat(1024)
+        );
+        for (bucket, key) in [
+            (format!("{bucket}b"), "k".to_string()),
+            ("b".to_string(), format!("{key}k")),
+        ] {
+            let err = decode(&bucket, &key).unwrap_err().to_string();
+            assert!(err.contains("limits are 255 and 1024"), "{err}");
+            assert!(err.len() < 1024, "{}", err.len());
+        }
     }
 }

@@ -46,8 +46,8 @@ struct SnsMessage {
 
 impl EventDecoder for SnsEventDecoder {
     fn decode(&self, payload: &[u8]) -> Result<Vec<SourceItem>, DecodeError> {
-        let notification: SnsNotification = serde_json::from_slice(payload)
-            .map_err(|e| DecodeError::InvalidPayload(e.to_string()))?;
+        let notification: SnsNotification =
+            serde_json::from_slice(payload).map_err(DecodeError::invalid)?;
 
         let mut items = Vec::new();
         for record in notification.records {
@@ -139,5 +139,14 @@ mod tests {
     fn garbage_payload_is_a_decode_error() {
         let decoder = SnsEventDecoder::new();
         assert!(decoder.decode(b"not json").is_err());
+    }
+
+    #[test]
+    fn a_wrongly_typed_string_is_not_quoted_whole_in_the_error() {
+        let payload = format!(r#"{{"Records":"{}"}}"#, "A".repeat(100_000));
+        let err = SnsEventDecoder::new()
+            .decode(payload.as_bytes())
+            .unwrap_err();
+        assert!(err.to_string().len() < 1024, "{}", err.to_string().len());
     }
 }

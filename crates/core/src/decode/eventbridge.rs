@@ -6,8 +6,9 @@
 //! keys are **not** form-urlencoded — never apply `s3.rs`'s
 //! `decode_form_urlencoded_key` here (safety invariant 4).
 
+use crate::decode::object_ref;
 use crate::error::DecodeError;
-use crate::model::{ObjectRef, SourceItem};
+use crate::model::SourceItem;
 use crate::ports::EventDecoder;
 use serde::Deserialize;
 
@@ -59,11 +60,11 @@ const S3_SOURCE: &str = "aws.s3";
 
 impl EventDecoder for EventBridgeDecoder {
     fn decode(&self, payload: &[u8]) -> Result<Vec<SourceItem>, DecodeError> {
-        let event: EventBridgeEvent = serde_json::from_slice(payload)
-            .map_err(|e| DecodeError::InvalidPayload(e.to_string()))?;
+        let event: EventBridgeEvent =
+            serde_json::from_slice(payload).map_err(DecodeError::invalid)?;
 
         if event.source != S3_SOURCE {
-            return Err(DecodeError::InvalidPayload(format!(
+            return Err(DecodeError::invalid(format!(
                 "unexpected event source {:?}: expected {S3_SOURCE:?}",
                 event.source
             )));
@@ -75,7 +76,7 @@ impl EventDecoder for EventBridgeDecoder {
 
         let major = event_version_major(&event.detail.event_version)?;
         if major != 1 {
-            return Err(DecodeError::InvalidPayload(format!(
+            return Err(DecodeError::invalid(format!(
                 "unsupported detail.event-version {:?}: expected major version 1",
                 event.detail.event_version
             )));
@@ -83,12 +84,12 @@ impl EventDecoder for EventBridgeDecoder {
 
         Ok(vec![SourceItem::new(
             None,
-            vec![ObjectRef {
-                bucket: event.detail.bucket.name,
-                // Verbatim — EventBridge keys are not url-encoded.
-                key: event.detail.object.key,
-                size: event.detail.object.size,
-            }],
+            // Key verbatim — EventBridge keys are not url-encoded.
+            vec![object_ref(
+                event.detail.bucket.name,
+                event.detail.object.key,
+                event.detail.object.size,
+            )?],
         )])
     }
 }
@@ -99,13 +100,14 @@ fn event_version_major(event_version: &str) -> Result<u64, DecodeError> {
         .next()
         .and_then(|major| major.parse::<u64>().ok())
         .ok_or_else(|| {
-            DecodeError::InvalidPayload(format!("invalid detail.event-version {event_version:?}"))
+            DecodeError::invalid(format!("invalid detail.event-version {event_version:?}"))
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ObjectRef;
 
     const OBJECT_CREATED_EVENT: &[u8] =
         include_bytes!("../../tests/fixtures/eventbridge-object-created.json");
@@ -193,5 +195,40 @@ mod tests {
     fn garbage_payload_is_a_decode_error() {
         let decoder = EventBridgeDecoder::new();
         assert!(decoder.decode(b"not json").is_err());
+    }
+
+    #[test]
+    fn over_long_values_are_refused_without_being_quoted_whole() {
+        let long = "A".repeat(100_000);
+        let event = |source: &str, version: &str, bucket: &str, key: &str| {
+            serde_json::json!({
+                "source": source,
+                "detail-type": "Object Created",
+                "detail": {
+                    "event-version": version,
+                    "bucket": {"name": bucket},
+                    "object": {"key": key}
+                }
+            })
+            .to_string()
+        };
+        assert!(
+            EventBridgeDecoder::new()
+                .decode(event("aws.s3", "1.0", "b", &"k".repeat(1024)).as_bytes())
+                .is_ok()
+        );
+        for payload in [
+            format!(r#""{long}""#),
+            event(&long, "1.0", "b", "k"),
+            event("aws.s3", &long, "b", "k"),
+            event("aws.s3", &format!("2.{long}"), "b", "k"),
+            event("aws.s3", "1.0", &long, "k"),
+            event("aws.s3", "1.0", "b", &long),
+        ] {
+            let err = EventBridgeDecoder::new()
+                .decode(payload.as_bytes())
+                .unwrap_err();
+            assert!(err.to_string().len() < 1024, "{}", err.to_string().len());
+        }
     }
 }

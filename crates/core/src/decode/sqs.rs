@@ -48,8 +48,7 @@ struct SnsNotificationBody {
 
 impl EventDecoder for SqsEventDecoder {
     fn decode(&self, payload: &[u8]) -> Result<Vec<SourceItem>, DecodeError> {
-        let event: SqsEvent = serde_json::from_slice(payload)
-            .map_err(|e| DecodeError::InvalidPayload(e.to_string()))?;
+        let event: SqsEvent = serde_json::from_slice(payload).map_err(DecodeError::invalid)?;
 
         let mut items = Vec::with_capacity(event.records.len());
         for record in event.records {
@@ -104,8 +103,7 @@ fn looks_like_sns_notification(body: &str) -> bool {
 }
 
 fn unwrap_sns(body: &str) -> Result<Vec<u8>, DecodeError> {
-    let envelope: SnsNotificationBody =
-        serde_json::from_str(body).map_err(|e| DecodeError::InvalidPayload(e.to_string()))?;
+    let envelope: SnsNotificationBody = serde_json::from_str(body).map_err(DecodeError::invalid)?;
     Ok(envelope.message.into_bytes())
 }
 
@@ -338,5 +336,41 @@ mod tests {
         assert_eq!(items[0].ack_id, Some("m-1".to_string()));
         let keys: Vec<&str> = items[0].objects.iter().map(|o| o.key.as_str()).collect();
         assert_eq!(keys, ["kept.json.gz"]);
+    }
+
+    #[test]
+    fn a_wrongly_typed_string_is_not_quoted_whole_in_the_error() {
+        let long = "A".repeat(100_000);
+        let err = SqsEventDecoder::new(SqsBodyFormat::Auto)
+            .decode(format!(r#"{{"Records":"{long}"}}"#).as_bytes())
+            .unwrap_err();
+        assert!(err.to_string().len() < 1024, "{}", err.to_string().len());
+
+        for format in [SqsBodyFormat::S3, SqsBodyFormat::Sns, SqsBodyFormat::Auto] {
+            let body = format!(r#"\"{long}\""#);
+            let event = format!(r#"{{"Records":[{{"messageId":"m","body":"{body}"}}]}}"#);
+            let items = SqsEventDecoder::new(format)
+                .decode(event.as_bytes())
+                .unwrap();
+            let err = items[0].decode_error.as_deref().unwrap();
+            assert!(err.len() < 1024, "{}", err.len());
+        }
+    }
+
+    #[test]
+    fn an_over_long_key_fails_only_its_own_message() {
+        let record = |id: &str, key: &str| {
+            serde_json::json!({"messageId": id, "body": serde_json::json!({
+                "Records": [{"s3": {"bucket": {"name": "b"}, "object": {"key": key}}}]
+            }).to_string()})
+        };
+        let event = serde_json::json!({
+            "Records": [record("bad", &"k".repeat(1025)), record("good", "k")]
+        });
+        let items = SqsEventDecoder::new(SqsBodyFormat::Auto)
+            .decode(event.to_string().as_bytes())
+            .unwrap();
+        assert!(items[0].decode_error.is_some());
+        assert_eq!(items[1].objects[0].key, "k");
     }
 }

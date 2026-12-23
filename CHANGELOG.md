@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **A malformed event can no longer write its whole payload to the log.** The decode error quoted a wrongly typed string in full, up to the size of the message, on every redelivery. Errors now keep the first and last 256 bytes. An event naming a key over 1,024 bytes or a bucket over 255, which S3 cannot have sent, is refused as undecodable.
 - **A stalled upload is retried sooner.** Every upload attempt waited 300 seconds for S3 to answer, even for a file of a few KB, so a function with a shorter timeout was killed before the first retry and the whole SQS batch was redelivered. The limit is now 30 seconds plus 1 second per 64 KiB sent, at most 300. An upload slower than about 64 KiB/s can now time out.
 - **A failed read from S3 logs its cause.** The log said only "streaming error".
 - **BREAKING: settings validation rejects a `destination.key_prefix` that is blank or starts or ends with whitespace.** Every log was written under a key its readers do not look at, without an error. The Lambda startup line now shows the destination bucket and prefix.
