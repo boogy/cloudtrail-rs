@@ -36,7 +36,6 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: stable
           components: rustfmt, clippy
       - name: cargo fmt --check
         run: cargo fmt --all --check
@@ -74,10 +73,8 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-        with:
-          toolchain: stable
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-llvm-cov
       - name: Start MiniStack
@@ -133,7 +130,6 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: stable
           target: ${{ matrix.target }}
       # Native-arch static-musl build — the release artifact path, no zig. This is
       # where the musl / ring-vs-aws-lc-rs breakage surfaces (see docs/deployment.md).
@@ -174,10 +170,9 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: stable
           cache: false
       - name: Install cargo-audit and cargo-deny
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-audit,cargo-deny
       # Blocking. Enforces the aws-lc-rs/aws-lc-sys/openssl-sys bans, the

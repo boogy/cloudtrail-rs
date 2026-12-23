@@ -44,8 +44,8 @@ The S3/SNS/SQS decoders skip any notification record whose `eventName` is not an
 ## Build: Lambda zip
 
 ```sh
-cargo install cargo-lambda
-cargo lambda build --profile dist --arm64 -p cloudtrail-rs-lambda-s3
+cargo install --locked cargo-lambda
+cargo lambda build --locked --profile dist --arm64 -p cloudtrail-rs-lambda-s3
 # repeat -p for lambda-sns / lambda-sqs / lambda-eventbridge
 ```
 
@@ -58,7 +58,7 @@ Build with the `dist` profile (`opt-level = 3`, thin LTO), the one the shipped a
 The CLI is a normal host binary, no `cargo lambda` needed:
 
 ```sh
-cargo build --profile dist -p cloudtrail-rs
+cargo build --locked --profile dist -p cloudtrail-rs
 ```
 
 The release pipeline builds both musl arches (`aarch64` and `x86_64`) for all four lambdas and the CLI on native-arch CI runners — see [development.md](development.md#release-process).

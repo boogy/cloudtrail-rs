@@ -1646,6 +1646,29 @@ fn filter_into_a_parent_of_the_source_keeps_every_source() {
     );
 }
 
+#[test]
+fn filter_refuses_a_destination_uri_it_would_treat_as_a_path() {
+    let rules_path = drop_decrypt_rules("filter-scheme-rules");
+    let dir = temp_path("filter-scheme-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let body = br#"{"Records":[{"eventName":"ConsoleLogin"}]}"#;
+    std::fs::write(dir.join("a.json.gz"), gzip_bytes(body)).unwrap();
+
+    for dest in ["S3://bucket/out/a.json.gz", "file:///out/a.json.gz"] {
+        Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .current_dir(&dir)
+            .args(["filter", "a.json.gz", dest, "--rules"])
+            .arg(&rules_path)
+            .assert()
+            .failure();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{dest}");
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Falsifiable: without the guard `filter ./logs ./logs` exits zero and the
 /// source objects on disk are the filtered ones.
 #[test]

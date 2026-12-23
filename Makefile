@@ -35,7 +35,7 @@ release: ## Fast local `release` profile build (lean: no LTO) — verify it buil
 
 .PHONY: lambda-build
 lambda-build: ## Cross-compile the four Lambda bootstrap binaries, shipped `dist` profile (needs cargo-lambda)
-	$(CARGO) lambda build --profile dist $(LAMBDA_ARCH)
+	$(CARGO) lambda build --locked --profile dist $(LAMBDA_ARCH)
 
 # ---- test & lint -------------------------------------------------------
 .PHONY: test
@@ -59,7 +59,7 @@ check: ## Fast type-check without producing binaries
 	$(CARGO) check $(LINT_FLAGS)
 
 .PHONY: ci
-ci: fmt-check clippy tree-features core-no-aws test audit ## Everything CI enforces: fmt + clippy + one-decoder-per-binary + core-has-no-AWS + tests + audit
+ci: fmt-check clippy tree-features core-no-aws deny-policy test audit ## The CI checks that need no container or cross-build: fmt, clippy, boundaries, dependency policy, tests, audit
 
 # ---- security & coverage ----------------------------------------------
 .PHONY: audit
@@ -69,6 +69,10 @@ audit: ## Scan dependencies for RUSTSEC advisories (needs cargo-audit)
 .PHONY: deny
 deny: ## Check licenses, bans, advisories, sources (needs cargo-deny + deny.toml)
 	$(CARGO) deny check
+
+.PHONY: deny-policy
+deny-policy: ## The blocking part of `deny` in CI: bans, licenses, sources (needs cargo-deny)
+	$(CARGO) deny check bans licenses sources
 
 .PHONY: coverage
 coverage: ## Workspace coverage, HTML + lcov (needs cargo-llvm-cov + llvm-tools-preview)
@@ -179,7 +183,7 @@ release-musl: ## Local static-musl shipped `dist` build of the whole workspace f
 # ---- toolchain ---------------------------------------------------------
 .PHONY: install-tools
 install-tools: ## Install every dev/release tool + rustup targets and components
-	$(CARGO) install cargo-lambda cargo-audit cargo-deny cargo-llvm-cov cargo-edit cargo-outdated
+	$(CARGO) install --locked cargo-lambda cargo-audit cargo-deny cargo-llvm-cov cargo-edit cargo-outdated
 	rustup component add llvm-tools-preview
 	rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
 

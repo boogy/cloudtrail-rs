@@ -46,9 +46,10 @@ make install-tools
 | `clippy`                          | Lint with clippy, warnings as errors.                                              |
 | `fmt` / `fmt-check`               | Format in place / verify formatting without writing.                               |
 | `check`                           | Fast type-check without producing binaries.                                        |
-| `ci`                              | Everything CI enforces: `fmt-check` + `clippy` + `test` + `audit`.                 |
+| `ci`                              | The CI checks that need no container or cross-build: `fmt-check`, `clippy`, `tree-features`, `core-no-aws`, `deny-policy`, `test`, `audit`. |
 | `audit`                           | Scan dependencies for RUSTSEC advisories (needs cargo-audit).                      |
 | `deny`                            | Check licenses, bans, advisories, sources via `deny.toml` (needs cargo-deny).      |
+| `deny-policy`                     | The part of `deny` that blocks CI: bans, licenses, sources.                        |
 | `coverage`                        | Workspace coverage, HTML + lcov (needs cargo-llvm-cov + llvm-tools-preview).       |
 | `version`                         | Print the one workspace version.                                                   |
 | `version-check`                   | Fail if crates disagree, or if `TAG` != the workspace version (release gate).      |
@@ -81,7 +82,7 @@ cargo test --workspace -- --ignored
 - **lint** — `cargo fmt --check` + `cargo clippy … -D warnings` on one runner.
 - **test** — one instrumented `cargo llvm-cov` job that counts BOTH unit and MiniStack coverage: it starts MiniStack, runs two `--no-report` passes (unit, then `-- --ignored`), and merges a coverage summary (testkit scaffolding excluded). The spawned `bootstrap-<mod>` bins are instrumented, so the lambda `main.rs` roots and the ring HTTP client count instead of reading as 0%.
 - **build** — static-musl `cargo build --workspace --release` on both arches (`x86_64` on `ubuntu-latest`, `aarch64` on the GitHub-hosted arm64 runner), the real release artifact path — no zig, no cross-linker. This is where the musl / `ring`-vs-`aws-lc-rs` breakage surfaces.
-- **security** — `cargo audit` + `cargo deny check` + Trivy filesystem scan (advisory, `continue-on-error`).
+- **security** — `cargo deny check bans licenses sources` blocks. `cargo deny check advisories`, `cargo audit` and the Trivy filesystem scan are advisory (`continue-on-error`).
 
 `.github/workflows/codeql.yml` runs CodeQL (`language: rust`, `build-mode: none`) on push/PR/weekly. `cargo-audit`/`cargo-deny` in CI are the reliable backstop.
 
@@ -179,7 +180,7 @@ GHCR needs no extra secret beyond the automatic `GITHUB_TOKEN`. Cosign keyless s
 ## Contributing
 
 1. Branch off `main`.
-2. `make ci` must be green (`fmt-check` + `clippy` + `test` + `audit`).
+2. `make ci` must be green.
 3. If you touch rules/config behavior, run `make validate` and `make sample`.
 4. If you touch a processing mode, add a case to `mode_parity.rs`; if you touch a metric, prove the new behavior fails without your change before claiming the test guards it.
 5. Keep `#![forbid(unsafe_code)]` intact and `core` free of `aws-sdk-*` deps.
