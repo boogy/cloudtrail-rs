@@ -25,6 +25,25 @@ pub enum DecodeError {
     InvalidPayload(String),
 }
 
+/// Longest text a [`DecodeError`] keeps from the payload that caused it.
+const MAX_DECODE_ERROR_BYTES: usize = 512;
+
+impl DecodeError {
+    /// `InvalidPayload` with the middle of an over-long `text` cut out: serde
+    /// quotes a wrongly typed string whole, and the sender chooses its length.
+    pub fn invalid(text: impl std::fmt::Display) -> Self {
+        let text = text.to_string();
+        if text.len() <= MAX_DECODE_ERROR_BYTES {
+            return DecodeError::InvalidPayload(text);
+        }
+        let half = MAX_DECODE_ERROR_BYTES / 2;
+        let head = &text[..text.floor_char_boundary(half)];
+        let tail = &text[text.ceil_char_boundary(text.len() - half)..];
+        let cut = text.len() - head.len() - tail.len();
+        DecodeError::InvalidPayload(format!("{head}...[{cut} bytes cut]...{tail}"))
+    }
+}
+
 /// Failure performing an `ObjectStore` operation. `NotFound` is distinct
 /// because `on_missing_object` dispatches on it.
 #[derive(Debug, Error)]
@@ -104,6 +123,19 @@ impl CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_error_cuts_only_the_middle_of_long_text() {
+        let short = "x".repeat(MAX_DECODE_ERROR_BYTES);
+        let DecodeError::InvalidPayload(kept) = DecodeError::invalid(&short);
+        assert_eq!(kept, short);
+
+        let long = format!("start {} end", "\u{20ac}".repeat(100_000));
+        let DecodeError::InvalidPayload(cut) = DecodeError::invalid(&long);
+        assert!(cut.starts_with("start ") && cut.ends_with(" end"), "{cut}");
+        assert!(cut.contains("bytes cut"), "{cut}");
+        assert!(cut.len() < MAX_DECODE_ERROR_BYTES + 64, "{}", cut.len());
+    }
 
     #[test]
     fn error_chain_names_every_cause_once() {
