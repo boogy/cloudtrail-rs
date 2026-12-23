@@ -67,16 +67,16 @@ impl RecordFilter<'_> {
 const ENVELOPE_OPEN: &[u8] = b"{\"Records\":[";
 const ENVELOPE_CLOSE: &[u8] = b"]}";
 
-struct EnvelopeVisitor<'f, 'e>(&'f mut RecordFilter<'e>);
+struct EnvelopeVisitor<F>(F);
 
-impl<'de> Visitor<'de> for EnvelopeVisitor<'_, '_> {
+impl<'de, F: FnMut(&str)> Visitor<'de> for EnvelopeVisitor<F> {
     type Value = ();
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("an object with one `Records` array")
     }
 
-    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+    fn visit_map<A>(mut self, mut map: A) -> Result<(), A::Error>
     where
         A: MapAccess<'de>,
     {
@@ -88,7 +88,7 @@ impl<'de> Visitor<'de> for EnvelopeVisitor<'_, '_> {
                 return Err(de::Error::duplicate_field("Records"));
             } else {
                 seen_records = true;
-                map.next_value_seed(RecordsSeed(&mut *self.0))?;
+                map.next_value_seed(RecordsSeed(&mut self.0))?;
             }
         }
         if seen_records {
@@ -124,9 +124,9 @@ impl Visitor<'_> for IsRecordsKey {
     }
 }
 
-struct RecordsSeed<'f, 'e>(&'f mut RecordFilter<'e>);
+struct RecordsSeed<'f, F>(&'f mut F);
 
-impl<'de> de::DeserializeSeed<'de> for RecordsSeed<'_, '_> {
+impl<'de, F: FnMut(&str)> de::DeserializeSeed<'de> for RecordsSeed<'_, F> {
     type Value = ();
 
     fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
@@ -137,7 +137,7 @@ impl<'de> de::DeserializeSeed<'de> for RecordsSeed<'_, '_> {
     }
 }
 
-impl<'de> Visitor<'de> for RecordsSeed<'_, '_> {
+impl<'de, F: FnMut(&str)> Visitor<'de> for RecordsSeed<'_, F> {
     type Value = ();
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -149,15 +149,17 @@ impl<'de> Visitor<'de> for RecordsSeed<'_, '_> {
         A: SeqAccess<'de>,
     {
         while let Some(RawText(raw)) = seq.next_element::<RawText<&str>>()? {
-            self.0.filter(raw);
+            (self.0)(raw);
         }
         Ok(())
     }
 }
 
-fn filter_envelope(bytes: &[u8], filter: &mut RecordFilter<'_>) -> Result<(), serde_json::Error> {
+/// Calls `on_record` with each `Records` element's source text, in order. An `Err`
+/// can follow calls already made.
+pub fn for_each_record(bytes: &[u8], on_record: impl FnMut(&str)) -> Result<(), serde_json::Error> {
     let mut de = serde_json::Deserializer::from_slice(bytes);
-    de.deserialize_map(EnvelopeVisitor(filter))?;
+    de.deserialize_map(EnvelopeVisitor(on_record))?;
     de.end()
 }
 
@@ -355,7 +357,7 @@ pub fn buffer_run(
         tally: RecordTally::default(),
         body: Vec::with_capacity(decompressed.len() + ENVELOPE_OPEN.len() + ENVELOPE_CLOSE.len()),
     };
-    if filter_envelope(&decompressed, &mut filter).is_err() {
+    if for_each_record(&decompressed, |raw| filter.filter(raw)).is_err() {
         // Not the envelope: `Unrecognized` if stream mode would accept the
         // bytes, an `Err` (retried via DLQ) otherwise. The partial tally is
         // discarded: stream mode reports 0/0/0 for these same bytes.

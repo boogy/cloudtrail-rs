@@ -130,12 +130,14 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{batch_response, build_store};
+    use super::{batch_response, build_config_source, build_store};
     use aws_config::{BehaviorVersion, Region, SdkConfig};
     use cloudtrail_rs_aws::DEFAULT_MULTIPART_PART_BYTES;
     use cloudtrail_rs_core::config::Settings;
     use cloudtrail_rs_core::pipeline::BatchOutcome;
+    use cloudtrail_rs_testkit::capture_request;
     use serde_json::json;
+    use std::time::Duration;
 
     /// A bare `SdkConfig` is enough: `build_store` only builds a client from
     /// it, no network call happens.
@@ -172,6 +174,33 @@ mod tests {
         assert_eq!(
             store.expected_owners(),
             (Some("111111111111"), Some("222222222222"))
+        );
+    }
+
+    #[tokio::test]
+    async fn build_config_source_sends_the_expected_bucket_owner() {
+        let env = |k: &str| {
+            match k {
+                "CT_DEST_BUCKET" => Some("dest"),
+                "CT_SOURCE_BUCKETS" => Some("trail-bucket"),
+                "CT_RULES_URI" => Some("s3://rules-bucket/rules.yaml"),
+                "CT_RULES_EXPECTED_BUCKET_OWNER" => Some("333333333333"),
+                _ => None,
+            }
+            .map(str::to_string)
+        };
+        let settings = Settings::from_parts(None, &env).expect("valid settings");
+        let (conf, request) = capture_request();
+
+        let source = build_config_source(&settings, &conf).expect("config source");
+        source.fetch().await.expect_err("the endpoint answers 403");
+
+        let head = request
+            .recv_timeout(Duration::from_secs(10))
+            .expect("captured request");
+        assert!(
+            head.contains("x-amz-expected-bucket-owner: 333333333333"),
+            "{head}"
         );
     }
 

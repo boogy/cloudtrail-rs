@@ -65,6 +65,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`cli filter` keeps `a\b.json.gz` and `a/b.json.gz` apart on Linux and macOS.** Both became the key `a/b.json.gz`, so with an `s3://` destination one overwrote the other and the run reported success.
 - **`cli filter` refuses an empty source or destination.** An unset shell variable as `dest` wrote a directory run into the current directory.
 - **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through. The new file keeps the permissions of the one it replaces.
+- **`cli test` reads a sample the way `filter` and the Lambdas do.** One record with a lone surrogate escape failed the whole sample, though the Lambda keeps it; it is now reported as kept and unparsable. A sample that is an array (`[[…]]`) was accepted, though the Lambda does not filter it.
+- **`cli filter` warns when records could not be parsed.** They are kept without applying any rule, and the summary counted them as ordinary kept records.
 - **`cli filter` skips non-regular files in a local source tree.** A FIFO hung the run.
 - The Lambda container image runs as a non-root user (65532) outside Lambda.
 - **Stream mode stops reading the source when the upload fails.** It used to download and decompress the rest of the object first, which on a large object could run the Lambda into its timeout (failing a whole SQS batch instead of one item).
@@ -112,7 +114,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **BREAKING: an unknown `observability.log_level` / `CT_LOG_LEVEL` is an error.** Accepted: `trace`, `debug`, `info`, `warn`, `error`, in any case.
 - **BREAKING: a `rules.uri` without a supported scheme fails settings validation**, instead of every cold start. This includes `cli filter --settings`.
 - **`cli validate-settings` prints the security controls**: `allowed_buckets`, the three `expected_bucket_owner` values, `dry_run` and `on_config_error`.
-- A failed multipart abort is logged.
+- A failed multipart abort is logged, by the CLI too (on stderr, with the upload ID).
 - Dependencies refreshed (`cargo update`); GitHub Action pins and the distroless base digest moved to their latest releases.
 
 ### Fixed
@@ -134,6 +136,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Images are signed but not attested; only release archives are. The README said otherwise.
 - `SETTINGS_URI` supports only `file://`; `s3://` and `ssm://` never worked.
 - Source builds use the `dist` profile; `--release` is an unoptimized CI profile.
+- **The example rule for internal Lambda calls matches `GetFunction20150331v2`**, the name CloudTrail records for `GetFunction`. It kept those events.
 - The settings example said a dry run forwards everything; it writes nothing. Removed the CLI container image, which is not published.
 
 ## [0.6.3] - 2026-09-05
