@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **A rule with `[*]` no longer multiplies memory use.** With one in the ruleset every record was parsed into a full tree, about 100 times its size for a record made of tiny objects: a 12 KB gzip file took 780 MB. Memory is now the same as without `[*]`, and the other rules are no longer slowed down.
 - **A malformed event can no longer write its whole payload to the log.** The decode error quoted a wrongly typed string in full, up to the size of the message, on every redelivery. Errors now keep the first and last 256 bytes. An event naming a key over 1,024 bytes or a bucket over 255, which S3 cannot have sent, is refused as undecodable.
 - **A stalled upload is retried sooner.** Every upload attempt waited 300 seconds for S3 to answer, even for a file of a few KB, so a function with a shorter timeout was killed before the first retry and the whole SQS batch was redelivered. The limit is now 30 seconds plus 1 second per 64 KiB sent, rounded up to a power of two so that uploads of different sizes share connections, at most 300. An upload slower than about 64 KiB/s can now time out.
 - **A failed read from S3 logs its cause.** The log said only "streaming error".
