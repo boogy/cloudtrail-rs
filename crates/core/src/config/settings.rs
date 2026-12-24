@@ -398,6 +398,9 @@ pub struct Destination {
     pub bucket: String,
     #[serde(default)]
     pub key_prefix: String,
+    /// Puts `{source bucket}/` between `key_prefix` and the source key.
+    #[serde(default)]
+    pub include_source_bucket: bool,
     /// Account id sent as `ExpectedBucketOwner` on every destination write.
     #[serde(default)]
     pub expected_bucket_owner: Option<String>,
@@ -626,6 +629,9 @@ impl Document {
     fn apply_env(&mut self, env: &dyn Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
         apply(env, "CT_DEST_BUCKET", |v| self.destination.bucket = v)?;
         apply(env, "CT_KEY_PREFIX", |v| self.destination.key_prefix = v)?;
+        apply(env, "CT_DEST_INCLUDE_SOURCE_BUCKET", |v| {
+            self.destination.include_source_bucket = v
+        })?;
         apply(env, "CT_DEST_EXPECTED_BUCKET_OWNER", |v| {
             self.destination.expected_bucket_owner = Some(v)
         })?;
@@ -983,6 +989,7 @@ impl Settings {
             source_owner = ?self.source.expected_bucket_owner,
             destination_bucket = self.destination.bucket,
             destination_key_prefix = ?self.destination.key_prefix,
+            destination_include_source_bucket = self.destination.include_source_bucket,
             destination_owner = ?self.destination.expected_bucket_owner,
             rules_owner = ?self.rules_owner(),
             on_config_error = ?self.behavior.on_config_error,
@@ -991,6 +998,12 @@ impl Settings {
         );
         if self.behavior.dry_run {
             tracing::warn!("dry_run is on: events are consumed and nothing is written");
+        }
+        if self.source.allowed_buckets.len() > 1 && !self.destination.include_source_bucket {
+            tracing::warn!(
+                "several source buckets share one destination layout: objects with the same key \
+                 overwrite each other; set destination.include_source_bucket to keep them apart"
+            );
         }
         let names = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
         for name in Self::unknown_env(names) {
@@ -1335,6 +1348,7 @@ mod tests {
         let env = env_map(&[
             ("CT_DEST_BUCKET", "overridden-bucket"),
             ("CT_KEY_PREFIX", "overridden/"),
+            ("CT_DEST_INCLUDE_SOURCE_BUCKET", "true"),
             ("CT_SOURCE_INCLUDE_KEY_REGEX", "overridden-include$"),
             ("CT_SOURCE_EXCLUDE_KEY_REGEX", "overridden-exclude$"),
             ("CT_PROCESSING_MODE", "stream"),
@@ -1365,6 +1379,7 @@ mod tests {
 
         assert_eq!(settings.destination.bucket, "overridden-bucket");
         assert_eq!(settings.destination.key_prefix, "overridden/");
+        assert!(settings.destination.include_source_bucket);
         assert_eq!(settings.source.include_key_regex, "overridden-include$");
         assert_eq!(settings.source.exclude_key_regex, "overridden-exclude$");
         assert_eq!(settings.processing.mode, ProcessingMode::Stream);

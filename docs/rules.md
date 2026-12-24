@@ -82,7 +82,7 @@ rules:
         negate: true
 ```
 
-> **The wildcard cliff.** A single `[*]` anywhere in the ruleset — like `resources[*].ARN` above — disables the projected-parse optimization for the _whole_ ruleset, not just that rule: every record is now fully parsed instead of only the fields rules reference. Functionally identical, just slower; worth knowing before copying this example into a large ruleset.
+> **What `[*]` costs.** A record is read a second time when a rule with a `[*]` path, like `resources[*].ARN` above, is reached: the index selected the rule and its other conditions matched. Rules that share the path share that read. It tests all of them on each array element, even when the first one matches. Give such a rule an indexable `eventName` or `eventSource` condition and most records never pay for it.
 
 | Field              | Meaning                                                                                                                                                                                                                                          |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -249,7 +249,7 @@ matches:
 
 **An `always` rule costs its full condition list on every record.** That is the real price of falling out of the index: not a bit test, but regex execution and path resolution per record per unindexed rule. A handful is fine; dozens is the thing `--max-unindexed` exists to catch.
 
-**Avoid `[*]` wildcards unless you need them.** A single wildcard anywhere in the ruleset disables projected parsing for **every** record, so each record is parsed in full. Prefer a fixed subscript (`resources[0].ARN`) when the position is known. See [Schema v2](#schema-v2).
+**Pair a `[*]` wildcard with an indexable condition.** Its record is read once more for each distinct `[*]` path a candidate rule reaches. Without an `eventName` or `eventSource` condition that is every record. Prefer a fixed subscript (`resources[0].ARN`) when the position is known. See [Schema v2](#schema-v2).
 
 ## Validating a ruleset
 

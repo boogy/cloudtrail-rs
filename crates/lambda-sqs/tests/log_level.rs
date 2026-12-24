@@ -49,6 +49,27 @@ fn dry_run_is_reported_at_warn_level() {
 }
 
 #[test]
+fn several_source_buckets_without_the_bucket_in_the_key_are_reported() {
+    let warned = |buckets, include| {
+        cold_start_stdout(
+            BIN,
+            &[
+                ("CT_DEST_BUCKET", "dest"),
+                ("CT_SOURCE_BUCKETS", buckets),
+                ("CT_DEST_INCLUDE_SOURCE_BUCKET", include),
+                ("CT_RULES_URI", "file:///nonexistent.yaml"),
+                ("CT_LOG_LEVEL", "warn"),
+                ("AWS_REGION", "us-east-1"),
+            ],
+        )
+        .contains("objects with the same key overwrite each other")
+    };
+    assert!(warned("trail-a,trail-b", "false"));
+    assert!(!warned("trail-a,trail-b", "true"));
+    assert!(!warned("trail-a", "false"));
+}
+
+#[test]
 fn start_line_is_logged_even_when_settings_are_invalid() {
     assert!(cold_start_stdout(BIN, &[]).contains(START_LINE));
 }
