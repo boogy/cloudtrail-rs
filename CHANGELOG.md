@@ -129,6 +129,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`BytesIn` counts the whole object when a malformed one is copied in stream mode**, not only the part read before the parse error. It also counts the bytes read of a compressed object over `max_object_bytes` with `on_object_too_large: error`; that was zero.
 - **`ObjectsCopiedUnparsed` counts only completed copies.** A failed write was counted, then counted again on redelivery.
 - **A rule is indexed by any condition on `eventSource` or `eventName` that has literals.** Only the first was tried, so `absent: false` or an open-ended regex before an `any_of` on the same field left the rule in the `always` bucket and could fail `validate --max-unindexed`. The records dropped are the same.
+- **A dry run reports an unreadable or missing source when the rules cannot load.** With `on_config_error: open` it counted the object as processed without opening it.
 - `cli filter --settings` honours `processing.multipart_part_bytes`.
 - **`mode: buffer` and `mode: stream` accept a `max_object_bytes` below `stream_threshold_bytes`.** Only `auto` uses the threshold, but every mode was refused at startup.
 - **`cli filter s3://…` fails when a bucket listing is cut short.** A truncated page without a continuation token, which some S3-compatible stores can return, was taken as the last one, so the remaining logs were skipped and the run reported success.
