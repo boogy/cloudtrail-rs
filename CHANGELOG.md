@@ -122,6 +122,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `cli filter --settings` honours `processing.multipart_part_bytes`.
 - **`cli filter s3://…` fails when a bucket listing is cut short.** A truncated page without a continuation token, which some S3-compatible stores can return, was taken as the last one, so the remaining logs were skipped and the run reported success.
 - **`observability.log_level` / `CT_LOG_LEVEL` takes effect.** It was parsed and ignored. `debug` and `trace` apply to this project's code only.
+- **A source archive built inside another git repository reports its own version**, not that repository's tag and commit.
 - **A local build reports `-dirty` after an edit in any crate.** The build script ran again only for a commit or tag, so a rebuilt binary could name a clean version it did not match. Release builds were never affected: CI sets the version.
 
 ### Documentation

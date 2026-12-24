@@ -9,7 +9,7 @@
 use std::process::Command;
 
 /// Runs a git subcommand, returning trimmed stdout only on success.
-fn git(args: &[&str]) -> Option<String> {
+fn run_git(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).output().ok()?;
     if !out.status.success() {
         return None;
@@ -24,6 +24,10 @@ fn env_opt(key: &str) -> Option<String> {
 }
 
 fn main() {
+    // Unpacked inside another repository, git would describe that one.
+    let own_repo = run_git(&["rev-parse", "--show-cdup"]).as_deref() == Some("../../");
+    let git = |args: &[&str]| own_repo.then(|| run_git(args)).flatten();
+
     let version = env_opt("CLOUDTRAIL_RS_VERSION")
         .or_else(|| git(&["describe", "--tags", "--always", "--dirty"]))
         .unwrap_or_else(|| {
@@ -49,7 +53,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CLOUDTRAIL_RS_VERSION");
     println!("cargo:rerun-if-env-changed=CLOUDTRAIL_RS_GIT_SHA");
     // A commit or tag changes a ref, not HEAD; cargo reruns every time for a missing path.
-    for name in ["HEAD", "packed-refs", "refs/heads", "refs/tags"] {
+    for name in ["HEAD", "packed-refs", "refs/heads", "refs/tags", "reftable"] {
         if let Some(path) = git(&["rev-parse", "--git-path", name])
             && std::path::Path::new(&path).exists()
         {
@@ -57,7 +61,7 @@ fn main() {
         }
     }
     // An edit in any crate makes the tree dirty.
-    if git(&["rev-parse", "--git-dir"]).is_some() {
+    if own_repo {
         println!("cargo:rerun-if-changed=..");
     }
 }
