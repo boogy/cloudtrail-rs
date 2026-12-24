@@ -4,6 +4,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use assert_cmd::Command;
 use flate2::Compression;
@@ -2411,4 +2412,273 @@ fn sso_and_credential_process_profiles_are_supported() {
         assert!(!stderr.contains("cargo feature"), "{stderr}");
         assert!(stderr.contains(reason), "{stderr}");
     }
+}
+
+fn filter_command(source: &Path, dest: &Path, rules: &Path) -> Command {
+    let mut command = Command::cargo_bin("cloudtrail-rs").unwrap();
+    command
+        .arg("filter")
+        .args([source, dest])
+        .arg("--rules")
+        .arg(rules);
+    command
+}
+
+fn settings_with(label: &str, extra: &str) -> PathBuf {
+    write_settings(
+        label,
+        &format!(
+            "source:\n  allowed_buckets: [source-bucket]\nrules:\n  uri: file:///unused.yaml\n\
+             destination:\n  bucket: unused\n{extra}"
+        ),
+    )
+}
+
+/// An S3 endpoint that lists `keys`, serves `MIXED` for each and records the head of every PUT.
+fn s3_recording_puts(keys: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
+    let contents: String = keys
+        .iter()
+        .map(|key| format!("<Contents><Key>{key}</Key><Size>90</Size></Contents>"))
+        .collect();
+    let list =
+        format!("<ListBucketResult><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>");
+    let puts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&puts);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && conn.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map_or(0, |n| n.parse().unwrap());
+            std::io::copy(&mut (&conn).take(length), &mut std::io::sink()).unwrap();
+            let body = if head.starts_with("put ") {
+                recorded.lock().unwrap().push(head);
+                Vec::new()
+            } else if head.contains("list-type=2") {
+                list.clone().into_bytes()
+            } else {
+                gzip_bytes(MIXED)
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = conn.write_all(&[reply.as_bytes(), &body].concat());
+        }
+    });
+    (endpoint, puts)
+}
+
+fn filter_s3(source: &str, dest: &str, rules: &Path, endpoint: &str) -> std::process::Output {
+    filter_command(Path::new(source), Path::new(dest), rules)
+        .env("AWS_ENDPOINT_URL", endpoint)
+        .env_remove("AWS_ENDPOINT_URL_S3")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_REGION", "us-east-1")
+        .env("AWS_CONFIG_FILE", "/dev/null")
+        .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+        .env_remove("AWS_PROFILE")
+        .env_remove("AWS_SESSION_TOKEN")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn filter_s3_to_s3_writes_only_in_scope_objects_under_the_destination_prefix() {
+    let rules = drop_decrypt_rules("s3-batch-rules");
+    let (endpoint, puts) = s3_recording_puts(&["logs/sub/a.json.gz", "logs/notes.txt"]);
+    let output = filter_s3("s3://src/logs/", "s3://dst/out/", &rules, &endpoint);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+
+    let puts = puts.lock().unwrap();
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert!(
+        puts[0].starts_with("put /dst/out/sub/a.json.gz?")
+            || puts[0].starts_with("put /dst/out/sub/a.json.gz "),
+        "{}",
+        puts[0]
+    );
+    assert!(
+        puts[0].contains("\r\ncontent-encoding: gzip\r\n"),
+        "{}",
+        puts[0]
+    );
+    std::fs::remove_file(&rules).unwrap();
+}
+
+#[test]
+fn filter_s3_refuses_to_write_over_its_source_objects() {
+    let rules = drop_decrypt_rules("s3-overlap-rules");
+    let (endpoint, puts) = s3_recording_puts(&["logs/a.json.gz"]);
+    let output = filter_s3("s3://src/logs/", "s3://src/logs/", &rules, &endpoint);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("over a source object"), "{stderr}");
+    assert!(puts.lock().unwrap().is_empty());
+    std::fs::remove_file(&rules).unwrap();
+}
+
+#[test]
+fn filter_on_unrecognized_object_error_fails_the_object_in_every_mode() {
+    let rules = drop_decrypt_rules("unrecognized-error-rules");
+    let input = temp_path("unrecognized-error.json.gz");
+    std::fs::write(&input, gzip_bytes(br#"{"other":1}"#)).unwrap();
+    for mode in ["buffer", "stream"] {
+        let settings = settings_with(
+            "unrecognized-error-settings",
+            &format!("processing:\n  mode: {mode}\nbehavior:\n  on_unrecognized_object: error\n"),
+        );
+        let out = temp_path("unrecognized-error-out.json.gz");
+        let output = filter_command(&input, &out, &rules)
+            .arg("--settings")
+            .arg(&settings)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{mode}: {stderr}");
+        assert!(stderr.contains("no Records array"), "{mode}: {stderr}");
+        assert!(!out.exists(), "{mode}");
+        std::fs::remove_file(&settings).unwrap();
+    }
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_file(&input).unwrap();
+}
+
+#[test]
+fn filter_dry_run_accepts_an_overlapping_destination_and_an_unparsable_object() {
+    let rules = drop_decrypt_rules("dry-overlap-rules");
+    let dir = temp_path("dry-overlap");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.json.gz"), gzip_bytes(MIXED)).unwrap();
+    std::fs::write(dir.join("bad.json.gz"), b"not gzip").unwrap();
+    for mode in ["buffer", "stream"] {
+        let settings = settings_with(
+            "dry-overlap-settings",
+            &format!("processing:\n  mode: {mode}\nbehavior:\n  dry_run: true\n"),
+        );
+        let output = filter_command(&dir, &dir, &rules)
+            .arg("--settings")
+            .arg(&settings)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{mode}: {stderr}");
+        assert!(stderr.contains("bad.json.gz did not parse"), "{stderr}");
+        assert_eq!(
+            std::fs::read(dir.join("a.json.gz")).unwrap(),
+            gzip_bytes(MIXED)
+        );
+        assert_eq!(std::fs::read(dir.join("bad.json.gz")).unwrap(), b"not gzip");
+        std::fs::remove_file(&settings).unwrap();
+    }
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn filter_auto_mode_streams_only_above_the_threshold() {
+    let rules = drop_decrypt_rules("auto-threshold-rules");
+    let settings = settings_with(
+        "auto-threshold-settings",
+        "processing:\n  mode: auto\n  stream_threshold_bytes: 1024\n  max_object_bytes: 1024\n\
+         behavior:\n  on_object_too_large: error\n",
+    );
+    let body = format!(
+        r#"{{"Records":[{{"eventName":"ConsoleLogin","x":"{}"}}]}}"#,
+        "a".repeat(4096)
+    );
+    let input = temp_path("auto-threshold.json.gz");
+    let out = temp_path("auto-threshold-out.json.gz");
+    for (object, streams) in [
+        (gzip_bytes(body.as_bytes()), false),
+        (gzip_stored(body.as_bytes()), true),
+    ] {
+        assert_eq!(object.len() > 1024, streams);
+        std::fs::write(&input, object).unwrap();
+        let output = filter_command(&input, &out, &rules)
+            .arg("--settings")
+            .arg(&settings)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), streams, "{stderr}");
+        assert_eq!(out.exists(), streams);
+    }
+    for path in [&rules, &settings, &input, &out] {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn filter_leaves_no_partial_file_when_the_final_rename_fails() {
+    let rules = drop_decrypt_rules("rename-fails-rules");
+    let input = temp_path("rename-fails.json.gz");
+    std::fs::write(&input, gzip_bytes(MIXED)).unwrap();
+    let parent = temp_path("rename-fails-out");
+    let out = parent.join("a.json.gz");
+    std::fs::create_dir_all(&out).unwrap();
+    let output = filter_command(&input, &out, &rules).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("rename into"), "{stderr}");
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_file(&input).unwrap();
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn filter_lists_a_broken_symlink_as_failed() {
+    let rules = drop_decrypt_rules("broken-link-rules");
+    let src = temp_path("broken-link-src");
+    let dst = temp_path("broken-link-dst");
+    std::fs::create_dir_all(&src).unwrap();
+    std::os::unix::fs::symlink("missing", src.join("a.json.gz")).unwrap();
+    std::fs::write(src.join("b.json.gz"), gzip_bytes(MIXED)).unwrap();
+    let output = filter_command(&src, &dst, &rules).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("a.json.gz -> FAILED"), "{stderr}");
+    assert!(dst.join("b.json.gz").exists());
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_dir_all(&src).unwrap();
+    std::fs::remove_dir_all(&dst).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn filter_stops_before_writing_when_a_subdirectory_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rules = drop_decrypt_rules("unreadable-rules");
+    let src = temp_path("unreadable-src");
+    let dst = temp_path("unreadable-dst");
+    let sub = src.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(src.join("a.json.gz"), gzip_bytes(MIXED)).unwrap();
+    std::fs::set_permissions(&sub, PermissionsExt::from_mode(0o000)).unwrap();
+    let runs_as_root = std::fs::read_dir(&sub).is_ok();
+    let output = filter_command(&src, &dst, &rules).output().unwrap();
+    std::fs::set_permissions(&sub, PermissionsExt::from_mode(0o700)).unwrap();
+    if !runs_as_root {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("failed to read dir"), "{stderr}");
+        assert!(!dst.exists());
+    }
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_dir_all(&src).unwrap();
+    let _ = std::fs::remove_dir_all(&dst);
 }
