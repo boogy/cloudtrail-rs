@@ -10,7 +10,14 @@ use std::process::Command;
 
 /// Runs a git subcommand, returning trimmed stdout only on success.
 fn run_git(args: &[&str]) -> Option<String> {
-    let out = Command::new("git").args(args).output().ok()?;
+    // Git sets these for hooks; they would replace the repository found from the directory.
+    let out = Command::new("git")
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
