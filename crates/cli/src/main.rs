@@ -201,6 +201,8 @@ fn is_uri_scheme(s: &str) -> bool {
 /// through stream mode below, exactly as the pipeline retries it.
 struct SrcObject {
     fetch: String,
+    /// False when `fetch` is a lossy copy of the real name, so it must not be opened.
+    name_is_utf8: bool,
     rel: String,
     size: Option<u64>,
 }
@@ -613,6 +615,7 @@ fn collect_local(
             if keys.allows(&rel) {
                 out.push(SrcObject {
                     fetch: path.to_string_lossy().into_owned(),
+                    name_is_utf8: path.to_str().is_some(),
                     rel,
                     size: std::fs::metadata(&path).ok().map(|m| m.len()),
                 });
@@ -651,6 +654,7 @@ async fn enumerate(
                         .to_string();
                     SrcObject {
                         fetch: k,
+                        name_is_utf8: true,
                         rel,
                         size: None,
                     }
@@ -793,26 +797,66 @@ fn same_store_id(src: &Location, dst: &Location, key: &str) -> Option<OsString> 
             (sb == db).then(|| key.into())
         }
         (Location::Local(_), Location::Local(_)) => {
-            let path = Path::new(key);
-            std::fs::canonicalize(path)
-                .ok()
-                .or_else(|| {
-                    let parent = std::fs::canonicalize(path.parent()?).ok()?;
-                    Some(parent.join(path.file_name()?))
-                })
-                .map(PathBuf::into_os_string)
+            Some(resolve_local(Path::new(key)).into_os_string())
         }
         _ => None,
     }
 }
 
-/// The existing local file `key` resolves to. Names that differ only in case share
-/// one on a case-insensitive filesystem.
-fn local_file_id(dst: &Location, key: &str) -> Option<PathBuf> {
-    match dst {
-        Location::Local(_) => std::fs::canonicalize(key).ok(),
-        Location::S3 { .. } => None,
+/// The path a write to `path` reaches once its missing directories are created.
+fn resolve_local(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
     }
+    let mut resolved = std::fs::canonicalize(".").unwrap_or_default();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            other => {
+                resolved.push(other);
+                if let Ok(real) = std::fs::canonicalize(&resolved) {
+                    resolved = real;
+                }
+            }
+        }
+    }
+    resolved
+}
+
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+/// Identifies the directory entry at `path`, without following a symlink there.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<FileId> {
+    if path.is_symlink() {
+        return None;
+    }
+    std::fs::canonicalize(path).ok()
+}
+
+/// Identifies an existing file and its directory, whatever path leads there. A hard
+/// link in another directory differs: replacing it leaves the source intact.
+fn local_entry_id(key: &str) -> Option<(FileId, FileId)> {
+    let path = resolve_local(Path::new(key));
+    Some((file_id(&path)?, file_id(path.parent()?)?))
+}
+
+/// Whether `path` is a pipe, socket or device.
+fn is_special_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir())
 }
 
 /// Everything a `filter` run needs to process one object, so the single-file and
@@ -825,6 +869,7 @@ struct Filterer {
     src: Location,
     dst: Location,
     sources: HashSet<OsString>,
+    source_entries: HashSet<(FileId, FileId)>,
     local: LocalObjectStore,
     s3: Option<S3ObjectStore>,
 }
@@ -840,6 +885,8 @@ impl Filterer {
     /// Whether `dst_key` is a source object of this run, its own or one not read yet.
     fn overwrites_source(&self, dst_key: &str) -> bool {
         same_store_id(&self.src, &self.dst, dst_key).is_some_and(|id| self.sources.contains(&id))
+            || !self.dst.is_s3()
+                && local_entry_id(dst_key).is_some_and(|id| self.source_entries.contains(&id))
     }
 
     /// Reads the source object with `processing.max_object_bytes` applied to the
@@ -897,6 +944,12 @@ impl Filterer {
             anyhow::bail!(
                 "refusing to write {} over a source object: pick a destination that does not \
                  overlap the source",
+                self.dst.display(dst_key)
+            );
+        }
+        if !self.cfg.dry_run && !self.dst.is_s3() && is_special_file(Path::new(dst_key)) {
+            anyhow::bail!(
+                "refusing to replace {}: it is not a regular file",
                 self.dst.display(dst_key)
             );
         }
@@ -1184,6 +1237,7 @@ async fn cmd_filter(
     let objects = match &single {
         Some(p) => vec![SrcObject {
             fetch: p.to_string_lossy().into_owned(),
+            name_is_utf8: p.to_str().is_some(),
             rel: String::new(),
             size: std::fs::metadata(p).ok().map(|m| m.len()),
         }],
@@ -1207,6 +1261,14 @@ async fn cmd_filter(
         .iter()
         .filter_map(|o| same_store_id(&src, &dst, &o.fetch))
         .collect();
+    let source_entries = if src.is_s3() || dst.is_s3() {
+        HashSet::new()
+    } else {
+        objects
+            .iter()
+            .filter_map(|o| local_entry_id(&o.fetch))
+            .collect()
+    };
 
     let f = Filterer {
         engine,
@@ -1215,6 +1277,7 @@ async fn cmd_filter(
         src,
         dst,
         sources,
+        source_entries,
         local: LocalObjectStore,
         s3,
     };
@@ -1224,10 +1287,13 @@ async fn cmd_filter(
     // A failing object must not abandon the objects after it: the run continues
     // and every failure is reported together at the end with a non-zero exit.
     let mut failures: Vec<(String, String)> = Vec::new();
-    let mut taken: HashSet<PathBuf> = HashSet::new();
+    let mut taken: HashSet<FileId> = HashSet::new();
 
     for obj in &objects {
         let dst_key = match &single_dst {
+            _ if !obj.name_is_utf8 => Err(anyhow::anyhow!(
+                "the file name is not valid UTF-8: rename the file to filter it"
+            )),
             Some(key) => Ok(key.clone()),
             None => batch_dest_key(&f.dst, &obj.rel),
         };
@@ -1243,7 +1309,8 @@ async fn cmd_filter(
         // skip, never a stop, and it still drives the non-zero exit code.
         let outcome = match dst_key {
             Ok(dst_key)
-                if local_file_id(&f.dst, &dst_key).is_some_and(|id| taken.contains(&id)) =>
+                if !f.dst.is_s3()
+                    && file_id(Path::new(&dst_key)).is_some_and(|id| taken.contains(&id)) =>
             {
                 Err(anyhow::anyhow!(
                     "refusing to write {} over another object of this run: the destination \
@@ -1253,8 +1320,10 @@ async fn cmd_filter(
             }
             Ok(dst_key) => {
                 let outcome = f.process(&obj.fetch, &dst_key, obj.size).await;
-                if let Ok(ObjectOutcome::Written(_) | ObjectOutcome::Copied(..)) = &outcome {
-                    taken.extend(local_file_id(&f.dst, &dst_key));
+                if let Ok(ObjectOutcome::Written(_) | ObjectOutcome::Copied(..)) = &outcome
+                    && !f.dst.is_s3()
+                {
+                    taken.extend(file_id(Path::new(&dst_key)));
                 }
                 outcome
             }
@@ -1437,6 +1506,10 @@ async fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         settings.destination.key_prefix
     );
     report!(
+        "  destination.include_source_bucket: {}",
+        settings.destination.include_source_bucket
+    );
+    report!(
         "  rules.uri:                         {}",
         settings.rules.uri
     );
@@ -1565,6 +1638,28 @@ mod tests {
         assert_eq!(same_store_id(&src, &same, key), Some(key.into()));
         assert_eq!(same_store_id(&src, &other, key), None);
         assert_eq!(same_store_id(&src, &loc("/tmp"), key), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_alias_shares_an_entry_id_and_a_hard_link_elsewhere_does_not() {
+        let dir = std::env::temp_dir().join(format!("ct-entry-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::create_dir_all(dir.join("copy")).unwrap();
+        std::fs::write(dir.join("in/a"), b"x").unwrap();
+        std::fs::write(dir.join("in/b"), b"x").unwrap();
+        std::fs::hard_link(dir.join("in/a"), dir.join("copy/a")).unwrap();
+        std::os::unix::fs::symlink("in", dir.join("alias")).unwrap();
+        let id = |name: &str| local_entry_id(dir.join(name).to_str().unwrap());
+
+        let source = id("in/a");
+        assert!(source.is_some());
+        assert_eq!(id("alias/a"), source);
+        assert_eq!(id("new/../in/a"), source);
+        assert_ne!(id("copy/a"), source);
+        assert_ne!(id("in/b"), source);
+        assert_eq!(id("in/missing"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
