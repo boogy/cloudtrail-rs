@@ -126,6 +126,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Container images start.** `/bootstrap` was published without the executable bit, because workflow artifacts drop file modes. The release now also starts every image, on both architectures, before publishing.
 - **Buffer mode no longer accepts a top-level JSON array as an envelope.** `[[…]]` was filtered in buffer mode and unrecognized in stream mode; both now treat it as unrecognized.
+- **A v2 field path with a `]` but no `[` is refused when the rules load**, like other malformed subscripts. `resources0].ARN` was read as a key that no record has, so a rule with `absent: true` or `negate: true` on it dropped records it should keep.
 - **`BytesIn` counts the whole object when a malformed one is copied in stream mode**, not only the part read before the parse error. It also counts the bytes read of a compressed object over `max_object_bytes` with `on_object_too_large: error`; that was zero.
 - **`ObjectsCopiedUnparsed` counts only completed copies.** A failed write was counted, then counted again on redelivery.
 - **A rule is indexed by any condition on `eventSource` or `eventName` that has literals.** Only the first was tried, so `absent: false` or an open-ended regex before an `any_of` on the same field left the rule in the `always` bucket and could fail `validate --max-unindexed`. The records dropped are the same.
