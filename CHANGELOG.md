@@ -86,6 +86,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A release tag must point at a commit on `main`.**
 - **`cli filter --settings` honours `source.allowed_buckets`** for an `s3://` source.
 - The MiniStack test image is pinned by digest.
+- Dependabot also updates the MiniStack test image.
 - **A blank or space-padded `source.allowed_buckets` entry in the settings file is an error**, as it already was for `CT_SOURCE_BUCKETS`.
 - **Image verification pins the exact release workflow and tag.** The documented `cosign verify` accepted a signature from any workflow in the repository.
 - **Archives are attested before the GitHub Release is created**, so a failed attestation blocks publishing.
