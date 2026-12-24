@@ -53,23 +53,13 @@ enum ObjectMode {
     Stream,
 }
 
-/// Whether a streaming copy bills the bytes it reads to `BytesIn`, or an
-/// earlier read of the same object already did. `BytesIn` counts compressed
-/// source bytes once per object per invocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BytesInPolicy {
-    Count,
-    AlreadyCounted,
-}
-
-/// Wraps a source reader so a streaming copy bills `BytesIn` as it reads, and
-/// records the running total for `BytesOut` — which the caller must read only
-/// after `put_stream` returns `Ok`. `metrics` is `None` when the caller has
-/// already billed these bytes.
+/// Counts the bytes read from a source, and bills to `BytesIn` those past
+/// `already_billed`. `metrics` is `None` when the caller bills them itself.
 struct CountingReader {
     inner: Box<dyn AsyncRead + Send + Unpin>,
     total: Arc<AtomicU64>,
     metrics: Option<Arc<Metrics>>,
+    already_billed: u64,
 }
 
 impl AsyncRead for CountingReader {
@@ -83,14 +73,24 @@ impl AsyncRead for CountingReader {
         if let Poll::Ready(Ok(())) = &polled {
             let n = (buf.filled().len() - before) as u64;
             if n > 0 {
-                self.total.fetch_add(n, Ordering::Relaxed);
+                let start = self.total.fetch_add(n, Ordering::Relaxed);
+                let unbilled = (start + n).saturating_sub(start.max(self.already_billed));
                 if let Some(metrics) = &self.metrics {
-                    metrics.add_bytes_in(n);
+                    metrics.add_bytes_in(unbilled);
                 }
             }
         }
         polled
     }
+}
+
+/// Where a verbatim copy takes the object from.
+enum Source {
+    Buffered(Bytes),
+    /// Read it again; `billed` bytes are already in `BytesIn`.
+    Streamed {
+        billed: u64,
+    },
 }
 
 /// Records `e` as the batch's failure, keeping the lowest `item_idx` seen.
@@ -415,6 +415,10 @@ impl Pipeline {
                 )))
             })?;
         if buf.len() as u64 > limit {
+            // The stream retry bills its own bytes.
+            if self.settings.behavior.on_object_too_large != OnObjectTooLarge::Stream {
+                self.metrics.add_bytes_in(buf.len() as u64);
+            }
             return Err(CoreError::ObjectTooLarge { limit });
         }
 
@@ -423,12 +427,13 @@ impl Pipeline {
 
     /// Copies `object` to `dest_key` without materializing it: peak memory is
     /// one multipart part. `Ok(false)` means a missing source under `skip`.
+    /// The first `already_billed` bytes are not added to `BytesIn` again.
     async fn stream_copy(
         &self,
         object: &ObjectRef,
         dest_bucket: &str,
         dest_key: &str,
-        count_bytes_in: BytesInPolicy,
+        already_billed: u64,
     ) -> Result<bool, CoreError> {
         let Some(reader) = self
             .open_with_missing_policy(&object.bucket, &object.key)
@@ -441,10 +446,8 @@ impl Pipeline {
         let counting = CountingReader {
             inner: reader,
             total: Arc::clone(&total),
-            metrics: match count_bytes_in {
-                BytesInPolicy::Count => Some(Arc::clone(&self.metrics)),
-                BytesInPolicy::AlreadyCounted => None,
-            },
+            metrics: Some(Arc::clone(&self.metrics)),
+            already_billed,
         };
 
         self.store
@@ -472,10 +475,7 @@ impl Pipeline {
         }
         // First and only read of this object in this invocation, so it bills
         // its own `BytesIn`.
-        if self
-            .stream_copy(object, dest_bucket, dest_key, BytesInPolicy::Count)
-            .await?
-        {
+        if self.stream_copy(object, dest_bucket, dest_key, 0).await? {
             self.metrics.add_objects_processed(1);
         }
         Ok(())
@@ -582,7 +582,9 @@ impl Pipeline {
         let (outcome, tally) = match result {
             Ok(pair) => pair,
             Err(e) if self.copies_unparsable(&e) => {
-                return self.copy_unparsable(object, "", "", None, &e).await;
+                return self
+                    .copy_unparsable(object, "", "", Source::Buffered(bytes), &e)
+                    .await;
             }
             Err(e) => return Err(e),
         };
@@ -641,7 +643,10 @@ impl Pipeline {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) if self.copies_unparsable(&e) => {
-                return self.copy_unparsable(object, "", "", None, &e).await;
+                let source = Source::Streamed {
+                    billed: snapshot.bytes_in,
+                };
+                return self.copy_unparsable(object, "", "", source, &e).await;
             }
             Err(e) => return Err(e),
         };
@@ -679,7 +684,7 @@ impl Pipeline {
             Ok(pair) => pair,
             Err(e) if self.copies_unparsable(&e) => {
                 return self
-                    .copy_unparsable(object, dest_bucket, dest_key, Some(bytes), &e)
+                    .copy_unparsable(object, dest_bucket, dest_key, Source::Buffered(bytes), &e)
                     .await;
             }
             Err(e) => return Err(e),
@@ -727,6 +732,15 @@ impl Pipeline {
             return Ok(());
         };
 
+        // `stream_run` bills these bytes; the total tells a second read where to resume billing.
+        let read = Arc::new(AtomicU64::new(0));
+        let reader = Box::new(CountingReader {
+            inner: reader,
+            total: Arc::clone(&read),
+            metrics: None,
+            already_billed: 0,
+        });
+
         let outcome = match stream_run(
             reader,
             engine,
@@ -742,8 +756,11 @@ impl Pipeline {
             // `stream_run` aborted the in-flight upload before returning, so
             // `dest_key` is untouched and the copy below is the only writer.
             Err(e) if self.copies_unparsable(&e) => {
+                let source = Source::Streamed {
+                    billed: read.load(Ordering::Relaxed),
+                };
                 return self
-                    .copy_unparsable(object, dest_bucket, dest_key, None, &e)
+                    .copy_unparsable(object, dest_bucket, dest_key, source, &e)
                     .await;
             }
             Err(e) => return Err(e),
@@ -764,15 +781,9 @@ impl Pipeline {
                 // precisely because it was too big to buffer.
                 match self.settings.behavior.on_unrecognized_object {
                     OnUnrecognizedObject::Copy => {
-                        // `stream_run` already billed these bytes to `BytesIn`;
-                        // this is a second `GetObject` of the same object.
+                        let billed = read.load(Ordering::Relaxed);
                         if !self
-                            .stream_copy(
-                                object,
-                                dest_bucket,
-                                dest_key,
-                                BytesInPolicy::AlreadyCounted,
-                            )
+                            .stream_copy(object, dest_bucket, dest_key, billed)
                             .await?
                         {
                             return Ok(());
@@ -805,7 +816,6 @@ impl Pipeline {
 
     /// Fail-open copy of an object that could not be parsed: forward the source
     /// bytes verbatim so a downstream SIEM never loses a log to a parse failure.
-    /// `bytes` is the already-buffered source; `None` streams it instead.
     ///
     /// No `RecordTally` is committed — no record was ever classified.
     async fn copy_unparsable(
@@ -813,7 +823,7 @@ impl Pipeline {
         object: &ObjectRef,
         dest_bucket: &str,
         dest_key: &str,
-        bytes: Option<Bytes>,
+        source: Source,
         error: &CoreError,
     ) -> Result<(), CoreError> {
         tracing::warn!(
@@ -830,19 +840,17 @@ impl Pipeline {
             return Ok(());
         }
 
-        match bytes {
-            Some(bytes) => {
+        match source {
+            Source::Buffered(bytes) => {
                 let out_len = bytes.len() as u64;
                 self.store
                     .put(dest_bucket, dest_key, bytes, CANONICAL_META)
                     .await?;
                 self.metrics.add_bytes_out(out_len);
             }
-            // `stream_run` already billed what it managed to read to `BytesIn`;
-            // this is a second `GetObject` of the same object.
-            None => {
+            Source::Streamed { billed } => {
                 if !self
-                    .stream_copy(object, dest_bucket, dest_key, BytesInPolicy::AlreadyCounted)
+                    .stream_copy(object, dest_bucket, dest_key, billed)
                     .await?
                 {
                     return Ok(());
@@ -1504,7 +1512,7 @@ rules:
             store.clone(),
             config,
             metrics,
-            sink,
+            sink.clone(),
         );
 
         let err = pipeline
@@ -1516,6 +1524,11 @@ rules:
             "got {err:?}"
         );
         assert!(!store.contains("dest-bucket", "file.json.gz"));
+        assert_eq!(
+            sink.snapshots()[0].bytes_in,
+            11,
+            "the read stops one byte past the cap"
+        );
     }
 
     #[tokio::test]
@@ -2174,6 +2187,28 @@ rules:
             body.as_slice()
         );
         assert_eq!(sink.snapshots()[0].objects_copied_unparsed, 1);
+    }
+
+    #[tokio::test]
+    async fn a_copied_malformed_object_bills_its_full_size_in_both_modes() {
+        let mut json = br#"{"Records":[!"#.to_vec();
+        let mut x = 1u32;
+        json.extend((0..2_000_000).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        }));
+        let body = gzip_bytes(&json);
+        for size in [None, Some(9_000_000)] {
+            let (_store, sink, result) =
+                unparsable_pipeline(body.clone(), size, OnParseError::Copy, false).await;
+            result.expect("on_parse_error=copy must not fail the object");
+            let snap = &sink.snapshots()[0];
+            assert_eq!(snap.objects_copied_unparsed, 1, "size {size:?}");
+            assert_eq!(snap.bytes_in, body.len() as u64, "size {size:?}");
+            assert_eq!(snap.bytes_out, body.len() as u64, "size {size:?}");
+        }
     }
 
     #[tokio::test]

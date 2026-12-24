@@ -65,14 +65,15 @@ A record is dropped only ever by exactly one rule, so the per-rule breakdown sum
 | `BytesIn`  | Bytes | Compressed source bytes ingested.                                                                         |
 | `BytesOut` | Bytes | Compressed bytes that **reached** the destination — always counted after the `put` returns, never before. |
 
-**`BytesIn` is counted once per object per invocation**, even on the two paths that read an object twice:
+**`BytesIn` is counted once per object per invocation**, even on the paths that read an object twice:
 
 - An `ObjectTooLarge` in `mode: auto` is retried through stream mode. The buffer attempt does not count; the stream attempt does.
 - An `on_unrecognized_object: copy` in stream mode re-reads the object (once to discover it has no `Records`, once to copy it). The filtering read counts; the copy does not.
+- An `on_parse_error: copy` in stream mode re-reads the object from the start. The copy counts only the bytes after the point where the filtering read stopped. A dry run writes no copy, so it reports only that first part.
 
 Without that rule the same object reports double the `BytesIn` on one side of `stream_threshold_bytes` and single on the other, for reasons unrelated to what was written.
 
-**On a _failed_ object the two modes bill `BytesIn` differently**, and deliberately: buffer mode has the whole compressed object in hand before it filters anything, so it bills the full length; stream mode bills only what it had read when it aborted. Both report what was actually ingested — a stream that died on record 3 of 10,000 genuinely did not read the rest. A successful object bills the same `BytesIn` either way; only a failure diverges. (The buffer/stream parity oracle in `crates/core/tests/common/mod.rs` compares every counter **except** `bytes_in` for a related reason: the counter is not published at the same layer in the two modes — stream mode counts it as it reads, buffer mode leaves it to `pipeline.rs`, which holds the buffer.) If you alarm on `BytesIn`, expect it to dip when a large object fails in stream mode.
+**On a _failed_ object the two modes bill `BytesIn` differently**, and deliberately: buffer mode has the whole compressed object in hand before it filters anything, so it bills the full length (or `max_object_bytes` + 1, where the read stops, if the compressed object is over the cap); stream mode bills only what it had read when it aborted. Both report what was actually ingested — a stream that died on record 3 of 10,000 genuinely did not read the rest. A successful object bills the same `BytesIn` either way; only a failure diverges. (The buffer/stream parity oracle in `crates/core/tests/common/mod.rs` compares every counter **except** `bytes_in` for a related reason: the counter is not published at the same layer in the two modes — stream mode counts it as it reads, buffer mode leaves it to `pipeline.rs`, which holds the buffer.) If you alarm on `BytesIn`, expect it to dip when a large object fails in stream mode.
 
 The two byte-for-byte copy paths — the `on_config_error: open` passthrough and an `on_unrecognized_object: copy` in stream mode — stream source to destination rather than buffering. `BytesOut` is billed only once the upload has committed, so a copy that fails midway reports its `BytesIn` and a `BytesOut` of zero. That asymmetry is the signal, not a bug: bytes were read and none were delivered.
 
