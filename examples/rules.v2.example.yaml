@@ -299,18 +299,14 @@ rules:
         absent: true
 
   # ---------------------------------------------------------------------------
-  # THE WILDCARD CLIFF — read before copying the next rule
+  # WILDCARDS — read before copying the next rule
   # ---------------------------------------------------------------------------
   # `[*]` matches if ANY element satisfies the condition. It is the only way to
   # ask "does any resource look like this" when the position is unknown.
   #
-  # The cost is not local to this rule: because a wildcard can reach any
-  # element, ONE `[*]` anywhere in the ruleset disables projected parsing for
-  # the WHOLE ruleset, so every record is parsed in full instead of only the
-  # fields rules reference. Results are identical; throughput is roughly half.
-  #
-  # Delete this rule, or rewrite it with a fixed subscript, if you care about
-  # throughput more than this particular match.
+  # A record that reaches a `[*]` condition is read a second time. Keep an
+  # indexable eventName or eventSource condition next to it, as here, so that
+  # only the records this rule is about pay for it.
   # ---------------------------------------------------------------------------
   - name: Events touching any sandbox-account resource
     matches:

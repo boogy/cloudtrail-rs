@@ -8,7 +8,7 @@
 //! test — a divergence silently changes which records are dropped.
 
 use crate::filter::path::{Path, Segment};
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -19,7 +19,6 @@ pub(crate) struct Node {
     /// Fixed array subscripts kept as `(index, child)` pairs rather than a
     /// map: rulesets touch only a handful of indices per array.
     pub(crate) indices: Vec<(usize, Node)>,
-    pub(crate) wildcard: Option<Box<Node>>,
     pub(crate) terminals: Vec<usize>,
     /// Every path id whose terminal lives anywhere in this node's subtree.
     /// Lets a parent null a whole subtree in one flat loop before
@@ -32,14 +31,13 @@ pub(crate) struct Node {
 pub(crate) struct Projection {
     pub(crate) root: Node,
     len: usize,
-    has_wildcard: bool,
 }
 
 impl Projection {
-    /// Build the trie. Path id `i` is `paths[i]`.
+    /// Build the trie. Path id `i` is `paths[i]`. A `[*]` path has no single
+    /// value: use [`match_scalars`].
     pub(crate) fn build(paths: &[Path]) -> Projection {
         let mut root = Node::default();
-        let mut has_wildcard = false;
         for (id, path) in paths.iter().enumerate() {
             let mut node = &mut root;
             node.subtree_terminals.push(id);
@@ -56,11 +54,7 @@ impl Projection {
                             }
                         }
                     }
-                    Segment::Wildcard => {
-                        has_wildcard = true;
-                        node.wildcard
-                            .get_or_insert_with(|| Box::new(Node::default()))
-                    }
+                    Segment::Wildcard => unreachable!("`[*]` paths are not projected"),
                 };
                 node.subtree_terminals.push(id);
             }
@@ -69,22 +63,11 @@ impl Projection {
         Projection {
             root,
             len: paths.len(),
-            has_wildcard,
         }
     }
 
     pub(crate) fn len(&self) -> usize {
         self.len
-    }
-
-    /// Whether any projected path contains `[*]`. A wildcard captures only the
-    /// first element that yields a scalar, not `visit_values`'s existential
-    /// semantics, and a wildcard sharing an array node with a fixed subscript
-    /// can miss the very element that subscript claims — so
-    /// `Engine::evaluate_raw`'s full-parse fallback is mandatory, not an
-    /// optimization choice.
-    pub(crate) fn has_wildcard(&self) -> bool {
-        self.has_wildcard
     }
 }
 
@@ -200,38 +183,20 @@ impl<'de, 'a> Visitor<'de> for LevelSeed<'a, 'de> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<(), A::Error> {
         let LevelSeed { node, out } = self;
-        if node.indices.is_empty() && node.wildcard.is_none() {
+        if node.indices.is_empty() {
             while s.next_element_seed(Skip)?.is_some() {}
             return Ok(());
         }
         let mut position = 0usize;
         loop {
-            let indexed = node.indices.iter().find(|(i, _)| *i == position);
-            let consumed = match (indexed, node.wildcard.as_deref()) {
-                // No unfilled-check: `Projection::build` dedupes fixed
-                // subscripts by position, so this child is dispatched at most
-                // once per array — unlike the wildcard child below.
-                (Some((_, child)), _) => s
+            let consumed = match node.indices.iter().find(|(i, _)| *i == position) {
+                Some((_, child)) => s
                     .next_element_seed(LevelSeed {
                         node: child,
                         out: &mut *out,
                     })?
                     .is_some(),
-                (None, Some(child)) => {
-                    // Existential, not last-wins: `visit_values` short-circuits
-                    // on the first element that yields a scalar.
-                    let unfilled = child.subtree_terminals.iter().any(|&id| out[id].is_none());
-                    if unfilled {
-                        s.next_element_seed(LevelSeed {
-                            node: child,
-                            out: &mut *out,
-                        })?
-                        .is_some()
-                    } else {
-                        s.next_element_seed(Skip)?.is_some()
-                    }
-                }
-                (None, None) => s.next_element_seed(Skip)?.is_some(),
+                None => s.next_element_seed(Skip)?.is_some(),
             };
             if !consumed {
                 return Ok(());
@@ -278,6 +243,188 @@ impl<'de, 'a> Visitor<'de> for LevelSeed<'a, 'de> {
         Ok(())
     }
     fn visit_none<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+}
+
+/// For each of `count` tests, whether any scalar `path` resolves to in `json`
+/// passes it. `json` must already have been validated by [`project`].
+pub(crate) fn match_scalars(
+    json: &str,
+    path: &Path,
+    count: usize,
+    test: &dyn Fn(usize, &str) -> bool,
+) -> Result<Vec<bool>, serde_json::Error> {
+    let mut hits = Hits {
+        test,
+        passed: vec![false; count],
+        order: Vec::new(),
+    };
+    PathSeed {
+        segments: &path.segments,
+        hits: &mut hits,
+    }
+    .deserialize(&mut serde_json::Deserializer::from_str(json))?;
+    Ok(hits.passed)
+}
+
+/// The tests passed so far, in the order they passed, so that a repeated key
+/// can undo what its shadowed value contributed.
+struct Hits<'a> {
+    test: &'a dyn Fn(usize, &str) -> bool,
+    passed: Vec<bool>,
+    order: Vec<usize>,
+}
+
+impl Hits<'_> {
+    fn mark(&self) -> usize {
+        self.order.len()
+    }
+    fn reset(&mut self, mark: usize) {
+        for i in self.order.drain(mark..) {
+            self.passed[i] = false;
+        }
+    }
+    fn push(&mut self, value: &str) {
+        for (i, passed) in self.passed.iter_mut().enumerate() {
+            if !*passed && (self.test)(i, value) {
+                *passed = true;
+                self.order.push(i);
+            }
+        }
+    }
+    /// Whether later array elements cannot change the result.
+    fn done(&self) -> bool {
+        self.order.len() == self.passed.len()
+    }
+}
+
+/// Matches an object key against one name.
+struct KeyIs<'a>(&'a str);
+
+impl<'de> DeserializeSeed<'de> for KeyIs<'_> {
+    type Value = bool;
+
+    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for KeyIs<'_> {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<bool, E> {
+        Ok(v == self.0)
+    }
+}
+
+/// Walks one JSON value along the remaining `segments` of a path.
+struct PathSeed<'a, 'h> {
+    segments: &'a [Segment],
+    hits: &'a mut Hits<'h>,
+}
+
+impl PathSeed<'_, '_> {
+    fn display(self, value: impl fmt::Display) {
+        if self.segments.is_empty() {
+            self.hits.push(&value.to_string());
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for PathSeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for PathSeed<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<(), A::Error> {
+        let Some((Segment::Key(name), segments)) = self.segments.split_first() else {
+            while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            return Ok(());
+        };
+        let mark = self.hits.mark();
+        while let Some(found) = m.next_key_seed(KeyIs(name))? {
+            if found {
+                self.hits.reset(mark);
+                m.next_value_seed(PathSeed {
+                    segments,
+                    hits: &mut *self.hits,
+                })?;
+            } else {
+                m.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<(), A::Error> {
+        let (wanted, segments) = match self.segments.split_first() {
+            Some((Segment::Index(i), rest)) => (Some(*i), rest),
+            Some((Segment::Wildcard, rest)) => (None, rest),
+            _ => {
+                while s.next_element::<IgnoredAny>()?.is_some() {}
+                return Ok(());
+            }
+        };
+        let mut position = 0usize;
+        loop {
+            let skip = self.hits.done() || wanted.is_some_and(|i| i != position);
+            let consumed = if skip {
+                s.next_element::<IgnoredAny>()?.is_some()
+            } else {
+                s.next_element_seed(PathSeed {
+                    segments,
+                    hits: &mut *self.hits,
+                })?
+                .is_some()
+            };
+            if !consumed {
+                return Ok(());
+            }
+            position += 1;
+        }
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<(), E> {
+        if self.segments.is_empty() {
+            self.hits.push(v);
+        }
+        Ok(())
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<(), E> {
+        self.display(v);
+        Ok(())
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<(), E> {
+        self.display(v);
+        Ok(())
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<(), E> {
+        self.display(v);
+        Ok(())
+    }
+    fn visit_f64<E>(self, v: f64) -> Result<(), E> {
+        // Through `Number`, as in `LevelSeed::visit_f64`.
+        if let Some(n) = serde_json::Number::from_f64(v) {
+            self.display(n);
+        }
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
         Ok(())
     }
 }
@@ -374,6 +521,7 @@ impl<'de> Visitor<'de> for Skip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filter::literal::LiteralValue;
     use crate::filter::path::parse_path;
     use crate::filter::path::visit_values;
     use serde_json::Value;
@@ -483,16 +631,6 @@ mod tests {
             proj.root.keys.get("eventName").expect("present").terminals,
             vec![2]
         );
-    }
-
-    #[test]
-    fn records_index_and_wildcard_children() {
-        let p = paths(&["resources[0].ARN", "resources[*].ARN"]);
-        let proj = Projection::build(&p);
-        let res = proj.root.keys.get("resources").expect("present");
-        assert_eq!(res.indices.len(), 1);
-        assert_eq!(res.indices[0].0, 0);
-        assert!(res.wildcard.is_some());
     }
 
     /// Regression for the specific literals `testing::corpus` carries
@@ -671,72 +809,71 @@ mod tests {
     }
 
     #[test]
-    fn projects_wildcard_as_first_scalar() {
-        let p = paths(&["resources[*].ARN"]);
-        let proj = Projection::build(&p);
-        assert!(proj.has_wildcard(), "wildcard presence must be reported");
-        let record = r#"{"resources":[{"ARN":"first"},{"ARN":"second"}]}"#;
-        assert_eq!(
-            project(record, &proj).expect("must project")[0].as_deref(),
-            Some("first"),
-            "wildcard capture takes the first element yielding a scalar"
-        );
-    }
-
-    #[test]
-    fn wildcard_skips_elements_without_the_key() {
-        let p = paths(&["resources[*].ARN"]);
-        let proj = Projection::build(&p);
-        let record = r#"{"resources":[{"type":"T"},{"ARN":"found"}]}"#;
-        assert_eq!(
-            project(record, &proj).expect("must project")[0].as_deref(),
-            Some("found")
-        );
-    }
-
-    #[test]
-    fn non_wildcard_projection_reports_no_wildcard() {
-        let p = paths(&["eventName", "resources[0].ARN"]);
-        assert!(!Projection::build(&p).has_wildcard());
-    }
-
-    /// A known limitation, not a desired property: when a fixed index and a
-    /// wildcard share an array node, `visit_seq` gives the indexed child
-    /// priority at that position, so the two evaluators disagree on element 0.
-    /// This is why `has_wildcard()` forces the full-parse fallback.
-    #[test]
-    fn wildcard_sharing_a_node_with_a_fixed_index_skips_that_element() {
-        let specs = ["resources[0].ARN", "resources[*].ARN"];
-        let p = paths(&specs);
-        let proj = Projection::build(&p);
-        let record = r#"{"resources":[{"ARN":"a"},{"ARN":"b"}]}"#;
-        let value: Value = serde_json::from_str(record).expect("must parse");
-
-        // The fixed-index slot must still agree with `visit_values`.
-        let indexed = first_value(&value, &p[0]);
-        assert_eq!(indexed, Some("a".to_string()));
-        let projected = project(record, &proj).expect("must project");
-        assert_eq!(
-            projected[0].as_deref(),
-            indexed.as_deref(),
-            "fixed-index slot must agree with visit_values"
-        );
-
-        // `visit_values` short-circuits on element 0 for the wildcard path too.
-        assert_eq!(
-            first_value(&value, &p[1]),
-            Some("a".to_string()),
-            "baseline: visit_values existential wildcard takes element 0"
-        );
-        // The indexed child consumed element 0 first, so the wildcard slot
-        // lands on element 1 instead.
-        assert_eq!(
-            projected[1].as_deref(),
-            Some("b"),
-            "known divergence: wildcard sharing this node with a fixed index \
-             misses the element the index claims, which is why has_wildcard() \
-             forces a full-parse fallback rather than being an optimization choice"
-        );
+    fn match_scalars_agrees_with_visit_values() {
+        let specs = [
+            "a[*]",
+            "a[*].k",
+            "a[0].k",
+            "a[1][*]",
+            "a[*][0]",
+            "a[*][*]",
+            "a[*].k[*]",
+            "a[*].k.j",
+            "b[*].k",
+            "a.k[*]",
+            "a[*].$serde_json::private::RawValue",
+        ];
+        let records = [
+            r#"{"a":[{"k":"x"},{"k":"y"}]}"#,
+            r#"{"a":[{"k":"x","k":"y"},{"k":null}]}"#,
+            r#"{"a":[{"k":"x","k":{"j":"y"}}]}"#,
+            r#"{"a":[{"k":"x"}],"a":[{"k":"z"}]}"#,
+            r#"{"a":[{"k":"x"}],"a":"x"}"#,
+            r#"{"a":"x","a":[["x","y"],["z"],[]]}"#,
+            r#"{"a":[[["x"]],"x",{"k":["y","x"]}]}"#,
+            r#"{"a":[1,-1,1.0,1.5e-7,-0.0,18446744073709551616,true,false,null,"\u0078"]}"#,
+            r#"{"\u0061":[{"\u006b":"x"}]}"#,
+            r#"{"a":{"k":["x","y"]},"b":[{"k":"x"},{}]}"#,
+            r#"{"a":[],"b":{}}"#,
+            r#"{"a":[{"$serde_json::private::RawValue":"x"}]}"#,
+            r#"["x"]"#,
+            r#""x""#,
+        ];
+        let wants = [
+            "x",
+            "y",
+            "z",
+            "1",
+            "-1",
+            "1.0",
+            "1.5e-7",
+            "-0.0",
+            "1.8446744073709552e19",
+            "true",
+            "false",
+            "null",
+            "",
+        ];
+        let mut hits = 0;
+        for record in records {
+            let LiteralValue(value) = serde_json::from_str(record).expect("must parse");
+            for path in paths(&specs) {
+                let test = |i: usize, v: &str| i == wants.len() || v == wants[i];
+                let got = match_scalars(record, &path, wants.len() + 1, &test).expect("must parse");
+                for (i, got) in got.into_iter().enumerate() {
+                    let want = visit_values(&value, &path, &mut |v| test(i, &v));
+                    assert_eq!(got, want, "{path:?} test {i} on {record}");
+                    let alone = match_scalars(record, &path, 1, &|_, v| test(i, v));
+                    assert_eq!(
+                        alone.expect("must parse"),
+                        [want],
+                        "{path:?} test {i} alone"
+                    );
+                    hits += usize::from(got);
+                }
+            }
+        }
+        assert!(hits > 40, "too few matches to prove anything: {hits}");
     }
 
     /// Covers only `Segment::Index` — wildcard semantics deliberately diverge

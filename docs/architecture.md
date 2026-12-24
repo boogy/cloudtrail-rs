@@ -144,7 +144,7 @@ Each rung adds exactly **one** optimization, which is the point: when they disag
 
 They are also the **benchmark controls**. `benches/filter.rs` measures all three, so a change can be attributed to the optimization it targeted rather than to the machine: when path interning cut `evaluate_raw` by ~39%, `evaluate` and `evaluate_linear` stayed flat, which is what made the result credible.
 
-`evaluate_raw` returns `Result` because it parses; it must return `Err` exactly when `serde_json::from_str::<Value>` would, since an unparseable record is **kept**. It falls back to a full parse when any rule uses a `[*]` path — see the wildcard cliff in [rules.md](rules.md#tuning-a-ruleset-for-speed).
+`evaluate_raw` returns `Result` because it parses; it must return `Err` exactly when `serde_json::from_str::<Value>` would, since an unparseable record is **kept**. It never builds a tree, so memory does not grow with a record's structure. A `[*]` path has no single value for the projection to capture; it is read by a second streaming walk when a candidate rule needs it — see [rules.md](rules.md#tuning-a-ruleset-for-speed).
 
 ## Processing modes: buffer vs stream
 
