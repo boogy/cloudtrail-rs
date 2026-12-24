@@ -862,7 +862,10 @@ impl Document {
         // `stream_threshold_bytes` is a compressed-size estimate routing an
         // object to buffer vs. stream mode; `max_object_bytes` is buffer mode's
         // memory cap. If the cap is smaller, every buffer-routed object blows it.
-        if self.processing.max_object_bytes < self.processing.stream_threshold_bytes {
+        // Only `auto` reads the threshold.
+        if self.processing.mode == ProcessingMode::Auto
+            && self.processing.max_object_bytes < self.processing.stream_threshold_bytes
+        {
             return Err(ConfigError::Parse(format!(
                 "processing.max_object_bytes ({} bytes, buffer mode's memory cap) is \
                  smaller than processing.stream_threshold_bytes ({} bytes, the compressed-size \
@@ -1646,6 +1649,17 @@ mod tests {
             msg.contains("max_object_bytes") && msg.contains("stream_threshold_bytes"),
             "error must name both keys, got: {msg}"
         );
+    }
+
+    #[test]
+    fn a_fixed_mode_accepts_max_object_bytes_below_the_unused_stream_threshold() {
+        for mode in ["buffer", "stream"] {
+            let yaml = format!(
+                "version: 1\nrules:\n  uri: file:///r.yaml\nsource:\n  allowed_buckets: [t]\ndestination:\n  bucket: b\nprocessing:\n  mode: {mode}\n  max_object_bytes: 4194304\n"
+            );
+            Settings::from_parts(Some(yaml.as_bytes()), &no_env)
+                .unwrap_or_else(|e| panic!("mode {mode} does not read the threshold: {e}"));
+        }
     }
 
     #[test]
