@@ -35,7 +35,9 @@ release: ## Fast local `release` profile build (lean: no LTO) — verify it buil
 
 .PHONY: lambda-build
 lambda-build: ## Cross-compile the four Lambda bootstrap binaries, shipped `dist` profile (needs cargo-lambda)
-	$(CARGO) lambda build --locked --profile dist $(LAMBDA_ARCH)
+	$(CARGO) lambda build --locked --profile dist $(LAMBDA_ARCH) \
+		-p cloudtrail-rs-lambda-s3 -p cloudtrail-rs-lambda-sns \
+		-p cloudtrail-rs-lambda-sqs -p cloudtrail-rs-lambda-eventbridge
 
 # ---- test & lint -------------------------------------------------------
 .PHONY: test

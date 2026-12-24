@@ -2146,3 +2146,39 @@ fn filter_shows_a_multipart_upload_it_could_not_abort() {
     std::fs::remove_file(&settings_path).unwrap();
     std::fs::remove_file(&input_path).unwrap();
 }
+
+#[test]
+fn sso_and_credential_process_profiles_are_supported() {
+    for (profile, reason) in [
+        (
+            "credential_process = /nonexistent/helper",
+            "/nonexistent/helper",
+        ),
+        (
+            "sso_start_url = http://127.0.0.1:9/start\nsso_region = us-east-1\n\
+             sso_account_id = 123456789012\nsso_role_name = reader",
+            "sso/cache",
+        ),
+    ] {
+        let config = temp_path("aws-config");
+        std::fs::write(&config, format!("[default]\n{profile}\n")).unwrap();
+        let output = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .args(["validate", "s3://rules-bucket/rules.yaml"])
+            .env_clear()
+            .env("HOME", "/nonexistent")
+            .env("AWS_CONFIG_FILE", &config)
+            .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+            .env("AWS_REGION", "us-east-1")
+            .env("AWS_ENDPOINT_URL", "http://127.0.0.1:9")
+            .env("AWS_EC2_METADATA_DISABLED", "true")
+            .output()
+            .unwrap();
+        std::fs::remove_file(&config).unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(!stderr.contains("cargo feature"), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+}
