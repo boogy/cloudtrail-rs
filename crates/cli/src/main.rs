@@ -303,7 +303,11 @@ enum Mode {
 /// `filter` run are addressed alike and `stream_run` — which writes through the
 /// port — works against a local destination. `bucket` is ignored; `key` is the
 /// path.
-struct LocalObjectStore;
+#[derive(Default)]
+struct LocalObjectStore {
+    /// The local file whose permissions a newly created file gets.
+    source: Option<PathBuf>,
+}
 
 impl LocalObjectStore {
     fn create_parent(key: &str) -> Result<(), StoreError> {
@@ -321,6 +325,20 @@ impl LocalObjectStore {
     fn file_permissions(key: &str) -> Option<std::fs::Permissions> {
         let meta = std::fs::symlink_metadata(key).ok()?;
         meta.is_file().then(|| meta.permissions())
+    }
+
+    fn create_partial(
+        path: &str,
+        like: Option<&std::fs::Permissions>,
+    ) -> std::io::Result<tokio::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(permissions) = like {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(permissions.mode() & 0o777);
+        }
+        options.open(path).map(tokio::fs::File::from_std)
     }
 
     fn io_error(key: &str, what: &str, e: std::io::Error) -> StoreError {
@@ -382,15 +400,17 @@ impl ObjectStore for LocalObjectStore {
 
         // `create_new` never follows a symlink planted at this guessable name.
         let _ = tokio::fs::remove_file(&partial).await;
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&partial)
-            .await
+        let replaced = Self::file_permissions(key);
+        let source = self
+            .source
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| meta.permissions());
+        let mut file = Self::create_partial(&partial, replaced.as_ref().or(source.as_ref()))
             .map_err(|e| Self::io_error(&partial, "create", e))?;
 
         let copied = async {
-            if let Some(permissions) = Self::file_permissions(key) {
+            if let Some(permissions) = replaced {
                 file.set_permissions(permissions).await?;
             }
             tokio::io::copy(&mut body, &mut file).await
@@ -1270,7 +1290,7 @@ async fn cmd_filter(
             .collect()
     };
 
-    let f = Filterer {
+    let mut f = Filterer {
         engine,
         cfg,
         metrics: Metrics::default(),
@@ -1278,7 +1298,7 @@ async fn cmd_filter(
         dst,
         sources,
         source_entries,
-        local: LocalObjectStore,
+        local: LocalObjectStore::default(),
         s3,
     };
 
@@ -1319,6 +1339,7 @@ async fn cmd_filter(
                 ))
             }
             Ok(dst_key) => {
+                f.local.source = (!f.src.is_s3()).then(|| PathBuf::from(&obj.fetch));
                 let outcome = f.process(&obj.fetch, &dst_key, obj.size).await;
                 if let Ok(ObjectOutcome::Written(_) | ObjectOutcome::Copied(..)) = &outcome
                     && !f.dst.is_s3()
@@ -1735,7 +1756,7 @@ mod tests {
         std::fs::write(&target, b"keep").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        LocalObjectStore
+        LocalObjectStore::default()
             .put(
                 "",
                 link.to_str().unwrap(),
@@ -1776,7 +1797,7 @@ mod tests {
             std::fs::write(&out, b"old").unwrap();
             std::fs::set_permissions(&out, PermissionsExt::from_mode(mode)).unwrap();
 
-            LocalObjectStore
+            LocalObjectStore::default()
                 .put("", out.to_str().unwrap(), Bytes::from_static(b"new"), META)
                 .await
                 .unwrap();
@@ -1801,7 +1822,7 @@ mod tests {
         )
         .unwrap();
 
-        LocalObjectStore
+        LocalObjectStore::default()
             .put("", out.to_str().unwrap(), Bytes::from_static(b"new"), META)
             .await
             .unwrap();
@@ -1840,7 +1861,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ct-cause-{}", std::process::id()));
         let out = dir.join("out.json.gz");
 
-        let err = LocalObjectStore
+        let err = LocalObjectStore::default()
             .put_stream("", out.to_str().unwrap(), Box::new(Failing), META)
             .await
             .unwrap_err();

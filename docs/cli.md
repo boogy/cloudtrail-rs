@@ -108,6 +108,8 @@ Output is always gzip-faithful `.json.gz` with the canonical `application/x-gzip
 
 `filter` **refuses to write over any source object of the run** (`filter ./logs ./logs`, or overlapping directories or S3 prefixes such as `filter ./logs ./logs/sub` when a destination name is also a source) — the CLI's equivalent of the pipeline's self-trigger guard. Filtering in place destroys the original, and there is no undo for it. `behavior.dry_run` writes nothing, so it is exempt.
 
+A new local output file gets the permissions of its local source file, limited by the umask, as with `cp`. A file that is replaced keeps its own. Directories, and files read from S3, get the umask default, so restrict the destination directory yourself if the logs are sensitive.
+
 It also **refuses to write two objects of one run to the same local file**, which happens on a case-insensitive disk (the macOS and Windows default) when two names differ only in case. The first is kept, the second is listed as failed, and the exit code is non-zero. A dry run does not detect this. A local destination that is a pipe, socket or device (`/dev/null`) is refused too, because writing replaces it.
 
 ### `--settings`: filter the way the deployment filters
