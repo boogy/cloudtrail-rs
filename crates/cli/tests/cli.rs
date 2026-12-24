@@ -382,6 +382,24 @@ rules:
 }
 
 #[test]
+fn sample_fixture_shows_kept_and_dropped_records() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .current_dir(root)
+        .args(["test", "examples/rules.example.yaml"])
+        .arg("crates/core/tests/fixtures/sample.json.gz")
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+
+    assert!(
+        stdout.contains("DROP") && stdout.contains("KEEP"),
+        "expected both outcomes, got stdout: {stdout}"
+    );
+}
+
+#[test]
 fn validate_settings_accepts_defaults_via_env_only() {
     let assert = Command::cargo_bin("cloudtrail-rs")
         .unwrap()

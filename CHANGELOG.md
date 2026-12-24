@@ -98,6 +98,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The documented image copy verifies and pulls the same digest.** It resolved the tag twice.
 - **Release binaries are built without a restored CI cache.**
 - CI and the Makefile build with `--locked`; a stale `Cargo.lock` used to pass CI and fail at release time.
+- `make sample` works: the log file it reads was never in the repository.
 - The example settings use placeholder bucket names that nobody can register.
 - **`s3://` rules are capped at 4 MiB.** A larger object, declared or streamed, fails the load instead of being read into memory whole.
 - **`cli filter` skips symlinked directories** under a local source; a link back to a parent made it walk the tree until the OS refused.
