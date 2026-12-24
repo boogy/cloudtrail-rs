@@ -381,7 +381,7 @@ mod tests {
             ("CodeBuild Operations", 4),
             ("CodePipeline Executions", 4),
             ("Terraform State Operations", 6),
-            ("Kubernetes Service Accounts", 5),
+            ("Kubernetes Service Accounts", 6),
             ("Automated Tool Describe Operations", 5),
             ("CloudFormation Drift Detection", 4),
         ];
