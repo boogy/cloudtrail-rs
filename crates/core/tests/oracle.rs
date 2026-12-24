@@ -455,6 +455,14 @@ fn v2_example_keeps_security_evidence() {
             ),
         ),
         (
+            "decrypt through a service by another role",
+            with(
+                call(kms, "Decrypt", "admin"),
+                "/userIdentity/invokedBy",
+                json!(s3),
+            ),
+        ),
+        (
             "root decrypt from EKS",
             with(
                 as_root(call(kms, "Decrypt", "app")),
