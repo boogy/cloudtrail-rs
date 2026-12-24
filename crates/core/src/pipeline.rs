@@ -474,7 +474,13 @@ impl Pipeline {
         dest_key: &str,
     ) -> Result<(), CoreError> {
         if self.settings.behavior.dry_run {
-            self.metrics.add_objects_processed(1);
+            if self
+                .open_with_missing_policy(&object.bucket, &object.key)
+                .await?
+                .is_some()
+            {
+                self.metrics.add_objects_processed(1);
+            }
             return Ok(());
         }
         // First and only read of this object in this invocation, so it bills
@@ -2452,6 +2458,39 @@ rules:
         pipeline.handle(b"{}").await.expect("open must not fail");
         assert!(!store.contains("dest-bucket", "file.json.gz"));
         assert_eq!(sink.snapshots()[0].bytes_out, 0);
+    }
+
+    #[tokio::test]
+    async fn dry_run_with_a_failed_rules_load_reports_a_missing_source() {
+        let metrics = Arc::new(Metrics::default());
+        let (config, src) = config_store(no_op_rules(), metrics.clone());
+        src.fail_next_fetch();
+        let decoder = Arc::new(StubDecoder(vec![item(
+            None,
+            vec![object("src-bucket", "missing.json.gz", None)],
+        )]));
+        let sink = Arc::new(RecordingSink::new());
+
+        let mut settings = base_settings();
+        settings.behavior.on_config_error = OnConfigError::Open;
+        settings.behavior.dry_run = true;
+
+        let pipeline = Pipeline::new(
+            Arc::new(settings),
+            decoder,
+            Arc::new(InMemoryStore::new()),
+            config,
+            metrics,
+            sink.clone(),
+        );
+
+        let err = pipeline.handle(b"{}").await.unwrap_err();
+        assert!(
+            matches!(err, CoreError::Store(StoreError::NotFound { .. })),
+            "got {err:?}"
+        );
+        assert_eq!(sink.snapshots()[0].objects_processed, 0);
+        assert_eq!(sink.snapshots()[0].objects_failed, 1);
     }
 
     #[tokio::test]
