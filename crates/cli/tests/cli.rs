@@ -2,7 +2,7 @@
 //! `assert_cmd`: argument parsing, exit codes and stdout/stderr included.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use assert_cmd::Command;
@@ -1854,6 +1854,67 @@ fn filter_settings_refuse_an_s3_source_outside_allowed_buckets() {
         stderr.contains("\"other-bucket\" is not in source.allowed_buckets"),
         "{stderr}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn filter_gives_a_new_local_file_the_permissions_of_its_source() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rules = drop_decrypt_rules("mode-rules");
+    for mode in ["buffer", "stream"] {
+        let settings = write_settings(
+            "mode-settings",
+            &format!(
+                "rules: {{ uri: file:///unused.yaml }}\nsource: {{ allowed_buckets: [source-bucket] }}\n\
+                 destination: {{ bucket: unused }}\nprocessing: {{ mode: {mode} }}\n"
+            ),
+        );
+        let src = temp_path("mode-src");
+        let dst = temp_path("mode-dst");
+        std::fs::create_dir_all(&src).unwrap();
+        let sources = [
+            ("a.json.gz", 0o600, r#"{"Records":[{"eventName":"A"}]}"#),
+            ("b.json.gz", 0o644, r#"{"Records":[{"eventName":"A"}]}"#),
+            ("copied.json.gz", 0o600, r#"{"other":1}"#),
+        ];
+        for (name, bits, body) in sources {
+            let path = src.join(name);
+            std::fs::write(&path, gzip_bytes(body.as_bytes())).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(bits)).unwrap();
+        }
+        let filter = |from: &Path, to: &Path| {
+            Command::cargo_bin("cloudtrail-rs")
+                .unwrap()
+                .arg("filter")
+                .args([from, to])
+                .arg("--rules")
+                .arg(&rules)
+                .arg("--settings")
+                .arg(&settings)
+                .assert()
+                .success();
+        };
+        let bits = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        filter(&src, &dst);
+        let single = dst.join("single.json.gz");
+        filter(&src.join("a.json.gz"), &single);
+
+        // A file created here with 0644 has the umask this test runs under.
+        let reference = dst.join("reference");
+        std::fs::write(&reference, b"").unwrap();
+        for (name, source_bits, _) in sources {
+            let expected = source_bits & (bits(&reference) | 0o600);
+            assert_eq!(bits(&dst.join(name)), expected, "{mode} {name}");
+        }
+        assert_eq!(bits(&single), 0o600, "{mode} single file");
+
+        std::fs::remove_dir_all(&src).unwrap();
+        std::fs::remove_dir_all(&dst).unwrap();
+        std::fs::remove_file(&settings).unwrap();
+    }
+    std::fs::remove_file(&rules).unwrap();
 }
 
 #[cfg(unix)]

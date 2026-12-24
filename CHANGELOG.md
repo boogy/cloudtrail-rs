@@ -64,7 +64,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`cli filter` refuses a source key that would collide on a local destination** (`a//b`, `a/./b`). It mapped onto the same file as `a/b` and silently overwrote it.
 - **`cli filter` keeps `a\b.json.gz` and `a/b.json.gz` apart on Linux and macOS.** Both became the key `a/b.json.gz`, so with an `s3://` destination one overwrote the other and the run reported success.
 - **`cli filter` refuses an empty source or destination.** An unset shell variable as `dest` wrote a directory run into the current directory.
-- **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through. The new file keeps the permissions of the one it replaces.
+- **`cli filter` writes local buffer-mode output atomically**, like streamed output: a failed write leaves nothing behind, and a symlink at the destination is replaced, not written through. The new file keeps the permissions of the one it replaces, or takes those of its local source: a log only its owner could read was copied to a file every user could read.
 - **`cli test` reads a sample the way `filter` and the Lambdas do.** One record with a lone surrogate escape failed the whole sample, though the Lambda keeps it; it is now reported as kept and unparsable. A sample that is an array (`[[…]]`) was accepted, though the Lambda does not filter it.
 - **`cli filter` warns when records could not be parsed.** They are kept without applying any rule, and the summary counted them as ordinary kept records.
 - **`cli filter` skips non-regular files in a local source tree.** A FIFO hung the run.
