@@ -151,7 +151,7 @@ rules:
   - name: DataDog Integration
     matches:
       - field: eventSource
-        regex: "^(cloudwatch|logs|ec2)\\.amazonaws\\.com$"
+        regex: "^(monitoring|logs|ec2)\\.amazonaws\\.com$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
         equals: arn:aws:iam::123456789012:role/datadog-integration
       - field: eventName
@@ -231,7 +231,7 @@ rules:
   - name: Lambda Internal Operations
     matches:
       - field: eventName
-        regex: "^(GetFunction|GetFunction20150331v2|GetLayerVersion|InvokeFunction)$"
+        regex: "^(GetFunction|GetFunction20150331v2|GetLayerVersion)$"
       - field: eventSource
         regex: "^lambda\\.amazonaws\\.com$"
       - field: userIdentity.invokedBy

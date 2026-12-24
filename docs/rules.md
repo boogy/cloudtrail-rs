@@ -125,7 +125,7 @@ Only rules that _could_ apply to the record's `eventSource` and `eventName` are 
 
 The index has two dimensions, `eventSource` and `eventName`. For each rule it extracts the literal values that rule restricts each field to, so filtering a record only checks the rules that could possibly apply to it. Constraining either field is enough; constraining both narrows further.
 
-`equals` and `any_of` supply their literals directly. A `regex` supplies literals only when the pattern is an anchored alternation of plain strings (`^kms\.amazonaws\.com$` → one literal; `^(cloudwatch|logs|ec2)\.amazonaws\.com$` → three).
+`equals` and `any_of` supply their literals directly. A `regex` supplies literals only when the pattern is an anchored alternation of plain strings (`^kms\.amazonaws\.com$` → one literal; `^(monitoring|logs|ec2)\.amazonaws\.com$` → three).
 
 Extraction is **conservative**: a rule is only skipped when the index can prove it cannot fire. A rule constrained on neither field lands in a catch-all `always` bucket that is checked against _every_ record, defeating the optimization for that rule. These are the ways a condition fails to yield literals:
 
@@ -163,7 +163,7 @@ Extraction is **conservative**: a rule is only skipped when the index can prove 
 - name: Monitoring services
   matches:
     - field: eventSource
-      regex: "^(cloudwatch|logs|ec2)\\.amazonaws\\.com$"
+      regex: "^(monitoring|logs|ec2)\\.amazonaws\\.com$"
     - field: readOnly
       equals: "true"
     - field: userIdentity.sessionContext.sessionIssuer.arn
