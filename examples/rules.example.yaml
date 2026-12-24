@@ -402,6 +402,7 @@ rules:
         absent: true
 
   # Filter Kubernetes service account operations
+  # Set the account ID and your NAT gateway addresses: without them, a stolen token's use is dropped too.
   - name: Kubernetes Service Accounts
     matches:
       - field: eventName
@@ -409,7 +410,9 @@ rules:
       - field: eventSource
         regex: "^sts\\.amazonaws\\.com$"
       - field: requestParameters.roleArn
-        regex: "^arn:aws:iam::\\d{12}:role/.*-eks-.*-irsa-.*"
+        regex: "^arn:aws:iam::123456789012:role/.*-eks-.*-irsa-.*"
+      - field: sourceIPAddress
+        regex: "^198\\.51\\.100\\.\\d{1,3}$"
       - field: userIdentity.type
         equals: Root
         negate: true

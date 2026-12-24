@@ -528,6 +528,15 @@ fn shipped_example_keeps_security_evidence() {
         "/requestParameters",
         json!({"key": "prod/terraform.tfstate"}),
     );
+    let irsa = with(
+        with(
+            call(sts, "AssumeRoleWithWebIdentity", "app"),
+            "/requestParameters",
+            json!({"roleArn": "arn:aws:iam::123456789012:role/prod-eks-app-irsa-role"}),
+        ),
+        "/sourceIPAddress",
+        json!("198.51.100.17"),
+    );
     let cases = [
         (
             "Service Role STS Operations",
@@ -550,14 +559,7 @@ fn shipped_example_keeps_security_evidence() {
             ),
         ),
         ("Terraform State Operations", state.clone()),
-        (
-            "Kubernetes Service Accounts",
-            with(
-                call(sts, "AssumeRoleWithWebIdentity", "app"),
-                "/requestParameters",
-                json!({"roleArn": "arn:aws:iam::123456789012:role/prod-eks-app-irsa-role"}),
-            ),
-        ),
+        ("Kubernetes Service Accounts", irsa.clone()),
         ("Automated Tool Describe Operations", describe.clone()),
         (
             "Lambda Internal Operations",
@@ -658,6 +660,18 @@ fn shipped_example_keeps_security_evidence() {
                 "/userIdentity/sessionContext/sessionIssuer/arn",
                 json!("arn:aws:iam::123456789012:role/admin"),
             ),
+        ),
+        (
+            "service account role in another account",
+            with(
+                irsa.clone(),
+                "/requestParameters/roleArn",
+                json!("arn:aws:iam::999999999999:role/prod-eks-app-irsa-role"),
+            ),
+        ),
+        (
+            "service account token used from another address",
+            with(irsa, "/sourceIPAddress", json!("203.0.113.9")),
         ),
     ] {
         assert_eq!(engine.evaluate_linear(&record), Decision::Keep, "{label}");
