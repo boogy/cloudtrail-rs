@@ -32,7 +32,11 @@ pub fn data_timeouts() -> TimeoutConfig {
 
 /// Overrides [`data_timeouts`] on a request that sends `body_len` bytes.
 pub(crate) fn upload_timeouts(body_len: usize) -> TimeoutConfig {
-    let sending = Duration::from_secs(body_len as u64 / MIN_UPLOAD_RATE);
+    // The SDK keeps one connection pool per timeout, so few distinct values.
+    let sending = match body_len as u64 / MIN_UPLOAD_RATE {
+        0 => Duration::ZERO,
+        seconds => Duration::from_secs(seconds.next_power_of_two()),
+    };
     TimeoutConfig::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout((READ_TIMEOUT + sending).min(MAX_UPLOAD_READ_TIMEOUT))
@@ -80,4 +84,22 @@ pub async fn load_aws_config(
         .timeout_config(data_timeouts())
         .load()
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_timeouts_take_few_values_and_cover_the_slowest_upload() {
+        let mut distinct = std::collections::HashSet::new();
+        for len in (0..64 << 20).step_by(4 << 10) {
+            let timeout = upload_timeouts(len).read_timeout().unwrap();
+            let sending = Duration::from_secs(len as u64 / MIN_UPLOAD_RATE);
+            assert!(timeout >= (READ_TIMEOUT + sending).min(MAX_UPLOAD_READ_TIMEOUT));
+            assert!(timeout <= (READ_TIMEOUT + sending * 2).min(MAX_UPLOAD_READ_TIMEOUT));
+            distinct.insert(timeout);
+        }
+        assert!(distinct.len() <= 11, "{distinct:?}");
+    }
 }

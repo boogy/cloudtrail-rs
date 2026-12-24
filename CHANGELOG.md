@@ -8,8 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **A rule with `[*]` no longer multiplies memory use.** With one in the ruleset every record was parsed into a full tree, about 100 times its size for a record made of tiny objects: a 12 KB gzip file took 780 MB. Memory is now the same as without `[*]`, and the other rules are no longer slowed down.
 - **A malformed event can no longer write its whole payload to the log.** The decode error quoted a wrongly typed string in full, up to the size of the message, on every redelivery. Errors now keep the first and last 256 bytes. An event naming a key over 1,024 bytes or a bucket over 255, which S3 cannot have sent, is refused as undecodable.
-- **A stalled upload is retried sooner.** Every upload attempt waited 300 seconds for S3 to answer, even for a file of a few KB, so a function with a shorter timeout was killed before the first retry and the whole SQS batch was redelivered. The limit is now 30 seconds plus 1 second per 64 KiB sent, at most 300. An upload slower than about 64 KiB/s can now time out.
+- **A stalled upload is retried sooner.** Every upload attempt waited 300 seconds for S3 to answer, even for a file of a few KB, so a function with a shorter timeout was killed before the first retry and the whole SQS batch was redelivered. The limit is now 30 seconds plus 1 second per 64 KiB sent, rounded up to a power of two so that uploads of different sizes share connections, at most 300. An upload slower than about 64 KiB/s can now time out.
 - **A failed read from S3 logs its cause.** The log said only "streaming error".
 - **BREAKING: settings validation rejects a `destination.key_prefix` that is blank or starts or ends with whitespace.** Every log was written under a key its readers do not look at, without an error. The Lambda startup line now shows the destination bucket and prefix.
 - **`cli filter` refuses a source or destination with an unsupported URI scheme** (`S3://`, `s3a://`, `file://`). It took the destination as a local path, wrote the output to a folder named `S3:`, and reported success.
@@ -29,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Container images are published only after the GitHub Release succeeds.** A failed release could still push images and move `latest`.
 - **The release builds the macOS CLI on `macos-26`.** GitHub retired `macos-14`, so the next release could not have completed.
 - **The PR labelling workflow runs on `pull_request`** instead of the privileged `pull_request_target`, which GitHub now blocks by default. Label fork PRs by hand.
+- **`cli filter` no longer replaces a source log reached through an unusual path.** With a destination such as `new/../logs` where `new` did not exist, or another mount path of the same directory, the check that protects the source did not recognize it. The source was replaced by its filtered copy and the run exited zero.
+- **`cli filter` fails a file whose name is not valid UTF-8.** On Linux it could read a similarly named file instead, count that one twice and exit zero.
+- **`cli filter` refuses a destination that is a pipe, socket or device.** It replaced it with a regular file.
 - **`cli filter` refuses to write two objects of a run to one local file.** On a case-insensitive disk, two S3 keys that differ only in case overwrote each other, and the run still reported both as written.
 - **BREAKING: settings validation rejects a `source.exclude_key_regex` that matches every key** (empty, `.*`, `foo|`). It skipped every object while its events were acknowledged, so no log was delivered and `validate-settings` reported OK. An empty `CT_SOURCE_EXCLUDE_KEY_REGEX` is now an error too. To exclude nothing, use `^$`.
 - **The example rules and docs snippets no longer drop events on values the caller chooses.** Several matched on `userAgent`, `roleSessionName` or `type: AssumedRole` alone, so stolen role credentials could hide by copying a string. They now also need a role ARN or a resource. **If you copied rules from `examples/` or `docs/rules.md`, compare them again**, and replace the placeholder account and role names.
@@ -99,6 +103,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`rules.expected_bucket_owner` is reported only where it applies.** The startup log and `cli validate-settings` showed it as an active control for `ssm://` and `file://` rules, which never send it.
 - **`cli filter` without `--settings` refuses to run while `CT_*` variables are set.** They apply only through `--settings`, so an exported `CT_SOURCE_BUCKETS`, `CT_DRY_RUN` or owner check was silently off.
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
+
+### Added
+
+- **`destination.include_source_bucket` / `CT_DEST_INCLUDE_SOURCE_BUCKET`** writes to `{key_prefix}{source bucket}/{source key}`. With several `source.allowed_buckets`, the same key in two of them was one destination object, and the later write replaced the earlier without an error. It is off by default, so existing keys do not change; the function warns at startup when several source buckets are set without it.
 
 ### Changed
 

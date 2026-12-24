@@ -2,7 +2,7 @@
 //! `assert_cmd`: argument parsing, exit codes and stdout/stderr included.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use assert_cmd::Command;
@@ -440,6 +440,7 @@ fn validate_settings_shows_what_decides_which_objects_are_processed() {
         r"  source.include_key_regex:          \.log\.gz$",
         "  source.exclude_key_regex:          /skip/",
         "  destination.key_prefix:            \"\"",
+        "  destination.include_source_bucket: false",
         "  behavior.on_missing_object:        Error",
         "  behavior.on_unrecognized_object:   Copy",
         "  behavior.partial_batch_failures:   true",
@@ -1664,6 +1665,174 @@ fn filter_refuses_a_destination_uri_it_would_treat_as_a_path() {
             .failure();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{dest}");
     }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const MIXED: &[u8] = br#"{"Records":[{"eventName":"ConsoleLogin"},{"eventName":"Decrypt"}]}"#;
+
+fn assert_refused_as_a_source(tag: &str, spell: impl Fn(&Path) -> PathBuf) {
+    let rules_path = drop_decrypt_rules(&format!("{tag}-rules"));
+    let dir = temp_path(tag);
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let source = dir.join("in/a.json.gz");
+    std::fs::write(&source, gzip_bytes(MIXED)).unwrap();
+    let before = std::fs::read(&source).unwrap();
+
+    for (from, to) in [("in", "in"), ("in/a.json.gz", "in/a.json.gz")] {
+        let output = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .arg("filter")
+            .arg(dir.join(from))
+            .arg(spell(&dir).join(to))
+            .arg("--rules")
+            .arg(&rules_path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(std::fs::read(&source).unwrap(), before, "{to}: {stderr}");
+        assert!(!output.status.success(), "{to}");
+        assert!(stderr.contains("over a source object"), "{to}: {stderr}");
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn filter_refuses_its_source_reached_through_a_missing_directory() {
+    assert_refused_as_a_source("filter-missing-parent", |dir| dir.join("new/sub/../.."));
+}
+
+#[cfg(unix)]
+#[test]
+fn filter_refuses_a_second_name_of_its_source_in_the_same_directory() {
+    let rules_path = drop_decrypt_rules("filter-second-name-rules");
+    let dir = temp_path("filter-second-name");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.json.gz"), gzip_bytes(MIXED)).unwrap();
+    std::fs::hard_link(dir.join("a.json.gz"), dir.join("b.json.gz")).unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(dir.join("a.json.gz"))
+        .arg(dir.join("b.json.gz"))
+        .arg("--rules")
+        .arg(&rules_path)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(stderr.contains("over a source object"), "{stderr}");
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn filter_refuses_its_source_reached_through_another_mount_path() {
+    assert_refused_as_a_source("filter-firmlink", |dir| {
+        let dir = dir.canonicalize().unwrap();
+        Path::new("/System/Volumes/Data").join(dir.strip_prefix("/").unwrap())
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn filter_replaces_a_destination_symlink_to_another_output() {
+    let rules_path = drop_decrypt_rules("filter-linked-output-rules");
+    let dir = temp_path("filter-linked-output");
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    for name in ["a.json.gz", "b.json.gz"] {
+        std::fs::write(dir.join("in").join(name), gzip_bytes(MIXED)).unwrap();
+    }
+    std::os::unix::fs::symlink("a.json.gz", dir.join("out/b.json.gz")).unwrap();
+
+    Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(dir.join("in"))
+        .arg(dir.join("out"))
+        .arg("--rules")
+        .arg(&rules_path)
+        .assert()
+        .success();
+    for name in ["a.json.gz", "b.json.gz"] {
+        let out = dir.join("out").join(name);
+        assert!(!out.is_symlink(), "{name}");
+        assert_eq!(
+            kept_event_names(&std::fs::read(&out).unwrap()),
+            ["ConsoleLogin"]
+        );
+    }
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn filter_refuses_to_replace_a_fifo() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let rules_path = drop_decrypt_rules("filter-fifo-rules");
+    let dir = temp_path("filter-fifo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.json.gz"), gzip_bytes(MIXED)).unwrap();
+    let fifo = dir.join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(dir.join("a.json.gz"))
+        .arg(&fifo)
+        .arg("--rules")
+        .arg(&rules_path)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(stderr.contains("not a regular file"), "{stderr}");
+    let kind = std::fs::symlink_metadata(&fifo).unwrap().file_type();
+    assert!(kind.is_fifo());
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn filter_fails_an_object_whose_name_is_not_utf8_and_continues() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let rules_path = drop_decrypt_rules("filter-not-utf8-rules");
+    let dir = temp_path("filter-not-utf8");
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let dropped = gzip_bytes(br#"{"Records":[{"eventName":"Decrypt"}]}"#);
+    std::fs::write(dir.join("in/x\u{fffd}.json.gz"), dropped).unwrap();
+    std::fs::write(dir.join("in/z.json.gz"), gzip_bytes(MIXED)).unwrap();
+    for name in [&b"x\xff.json.gz"[..], b"out-of-scope\xff"] {
+        let path = dir.join("in").join(std::ffi::OsStr::from_bytes(name));
+        std::fs::write(path, gzip_bytes(MIXED)).unwrap();
+    }
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .arg(dir.join("in"))
+        .arg(dir.join("out"))
+        .arg("--rules")
+        .arg(&rules_path)
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(stderr.contains("not valid UTF-8"), "{stderr}");
+    assert!(stderr.contains("1 of 3 object(s) failed"), "{stderr}");
+    assert!(dir.join("out/z.json.gz").exists());
 
     std::fs::remove_file(&rules_path).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();

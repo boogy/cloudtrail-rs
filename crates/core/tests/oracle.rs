@@ -5,7 +5,7 @@
 #![cfg(feature = "testing")]
 
 use cloudtrail_rs_core::config::rules::{Match, MatchOp, Rule, RuleSet};
-use cloudtrail_rs_core::filter::{Decision, Engine};
+use cloudtrail_rs_core::filter::{Decision, Engine, LiteralValue};
 use cloudtrail_rs_core::testing::corpus;
 use serde_json::{Value, json};
 
@@ -57,10 +57,6 @@ fn example_ruleset_copies_are_identical() {
 
 /// Compiling the documented example makes it a live test input: it must parse,
 /// build an engine, and agree three ways over the whole corpus.
-///
-/// The file demonstrates `[*]`, so `has_wildcard()` holds and `evaluate_raw`
-/// takes the full-parse fallback: this is the suite's widest coverage of that
-/// branch, while the projected branch is covered by the wildcard-free ruleset.
 #[test]
 fn v2_reference_example_compiles_and_agrees_three_ways() {
     let text = include_str!("../../../examples/rules.v2.example.yaml");
@@ -739,16 +735,8 @@ fn raw_errors_exactly_when_full_parse_errors() {
     }
 }
 
-/// With no `[*]` path in a ruleset `has_wildcard()` is always false and this
-/// branch never runs; the shipped example has none, so the corpus and proptest
-/// properties never reach it.
-///
-/// This ruleset has only a `[*]` path — no fixed subscript sharing its array
-/// node — so projection's wildcard capture is plain first-scalar-wins. The
-/// matching element is the *second* one, which that misses and
-/// `evaluate_linear`'s existential `visit_values` does not.
 #[test]
-fn evaluate_raw_wildcard_fallback_handles_a_non_first_match() {
+fn evaluate_raw_wildcard_handles_a_non_first_match() {
     let yaml = br#"
 version: 2.0.0
 rules:
@@ -773,12 +761,8 @@ rules:
     );
 }
 
-/// A fixed subscript and a wildcard on the same array node: `visit_seq` gives
-/// the indexed child priority at that position, so the wildcard child never sees
-/// element 0, while `evaluate_linear`'s existential wildcard checks it first.
-/// Without the fallback the two disagree.
 #[test]
-fn evaluate_raw_wildcard_fallback_handles_index_and_wildcard_sharing_a_node() {
+fn evaluate_raw_handles_index_and_wildcard_sharing_a_node() {
     let yaml = br#"
 version: 2.0.0
 rules:
@@ -807,13 +791,51 @@ rules:
     );
 }
 
-/// The example ruleset and the two wildcard fallback tests never reach
-/// `Op::Equals`, `Op::AnyOf`, `Op::Absent(false)` or `negate` through
-/// `match_fires_projected`. No `[*]` segment appears anywhere here, so
-/// `Projection::has_wildcard` is false by construction and `evaluate_raw` cannot
-/// take the full-parse early return; no record separates "fell back" from "went
-/// through projection", so this comment is the pin.
-///
+#[test]
+fn evaluate_raw_agrees_with_linear_on_every_wildcard_operator() {
+    let operators = [
+        "equals: hit",
+        "any_of: [hit, other]",
+        "regex: '^hi'",
+        "absent: true",
+        "absent: false",
+    ];
+    let records = [
+        r#"{"eventName":"X"}"#,
+        r#"{"eventName":"X","a":[]}"#,
+        r#"{"eventName":"X","a":[{"k":"miss"},{"k":"hit"}]}"#,
+        r#"{"eventName":"X","a":[{"k":"hit","k":"miss"}]}"#,
+        r#"{"eventName":"X","a":[{"k":"hit"}],"a":[{"k":null}]}"#,
+        r#"{"eventName":"X","a":{"k":"hit"}}"#,
+        r#"{"eventName":"Y","a":[{"k":"hit"}]}"#,
+    ];
+    let many = format!(
+        r#"{{"eventName":"X","a":[{}{{"k":"hit"}}]}}"#,
+        r#"{"k":"miss"},"#.repeat(200)
+    );
+    let mut dropped = 0;
+    for operator in operators {
+        for negate in [false, true] {
+            let yaml = format!(
+                "version: 2.0.0\nrules:\n  - name: r\n    matches:\n      - field: 'a[*].k'\n        {operator}\n        negate: {negate}\n      - field: eventName\n        equals: X\n"
+            );
+            let engine = Engine::new(RuleSet::parse(yaml.as_bytes()).expect("must parse"))
+                .expect("engine must build");
+            for record in records.into_iter().chain([many.as_str()]) {
+                let LiteralValue(value) = serde_json::from_str(record).expect("must parse");
+                let want = engine.evaluate_linear(&value);
+                let got = engine.evaluate_raw(record).expect("must parse");
+                assert_eq!(got, want, "{operator} negate={negate} on {record}");
+                dropped += usize::from(got != Decision::Keep);
+            }
+        }
+    }
+    assert_eq!(
+        dropped, 35,
+        "each operator and its negation split the seven X records"
+    );
+}
+
 /// Each rule is reachable only by dodging the earlier ones. Missing-entirely,
 /// `null`, object and array leaves are all exercised against
 /// `equals`/`any_of`/`absent`, since `path.rs` yields nothing for all four and a

@@ -7,6 +7,7 @@ source:
 destination:
   bucket: YOUR-DESTINATION-BUCKET # required (or CT_DEST_BUCKET)
   key_prefix: "" # "" => key identical to source
+  include_source_bucket: false # true => {key_prefix}{source bucket}/{source key}; use with several source buckets
   expected_bucket_owner: null # set in production: 12-digit account id
 processing:
   mode: auto # auto | buffer | stream
