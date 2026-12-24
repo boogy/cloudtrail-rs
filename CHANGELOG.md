@@ -117,6 +117,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Container images start.** `/bootstrap` was published without the executable bit, because workflow artifacts drop file modes. The release now also starts every image, on both architectures, before publishing.
 - **Buffer mode no longer accepts a top-level JSON array as an envelope.** `[[…]]` was filtered in buffer mode and unrecognized in stream mode; both now treat it as unrecognized.
+- **`mode: buffer` and `mode: stream` accept a `max_object_bytes` below `stream_threshold_bytes`.** Only `auto` uses the threshold, but every mode was refused at startup.
 - **`ObjectsCopiedUnparsed` counts only completed copies.** A failed write was counted, then counted again on redelivery.
 - **A rule is indexed by any condition on `eventSource` or `eventName` that has literals.** Only the first was tried, so `absent: false` or an open-ended regex before an `any_of` on the same field left the rule in the `always` bucket and could fail `validate --max-unindexed`. The records dropped are the same.
 - `cli filter --settings` honours `processing.multipart_part_bytes`.
