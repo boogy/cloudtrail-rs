@@ -4,19 +4,16 @@
 //! `evaluate_linear` checks every rule in order — the correctness oracle, kept
 //! permanently. `evaluate` narrows the same walk to the candidates a
 //! `RuleIndex` selects. `evaluate_raw` is the entry point proper: it parses
-//! only the fields the ruleset references (or falls back to a full parse when
-//! a `[*]` wildcard is present) and calls `evaluate`.
+//! only the fields the ruleset references and never builds a tree.
 
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
-use std::borrow::Cow;
 
 use crate::config::rules::{MatchOp, REGEX_SIZE_LIMIT, RuleSet};
 use crate::error::ConfigError;
 use crate::filter::index::{RuleIndex, RuleKeys, extract_literals};
-use crate::filter::literal::LiteralValue;
 use crate::filter::path::{Path, Segment, literal_path, parse_path, visit_values};
-use crate::filter::project::{Projection, project};
+use crate::filter::project::{Projection, match_scalars, project};
 use crate::filter::resolve;
 
 /// Outcome of evaluating one record against the engine's rules.
@@ -42,14 +39,30 @@ enum Op {
     Absent(bool),
 }
 
+/// Where `evaluate_raw` finds the value(s) of a condition's path.
+#[derive(Clone, Copy)]
+enum PathId {
+    /// Index into `Engine::projection`'s slot vector.
+    Slot(usize),
+    /// Id of a distinct `[*]` path.
+    Wildcard(usize),
+}
+
+/// A `[*]` condition of a rule whose other conditions hold.
+struct WildcardCheck<'e> {
+    rule_idx: usize,
+    path_id: usize,
+    condition: &'e CompiledMatch,
+    holds: Option<bool>,
+}
+
 /// One compiled condition: a parsed field path, the operator applied to the
 /// value(s) it resolves to, and whether the result is inverted.
 struct CompiledMatch {
     path: Path,
     op: Op,
     negate: bool,
-    /// Index into `Engine::projection`'s slot vector for this match's path.
-    path_id: usize,
+    path_id: PathId,
 }
 
 /// One compiled rule: fires only if every `matches` condition matches (AND).
@@ -86,6 +99,10 @@ fn selectivity_rank(pattern: &str) -> u8 {
 /// Whether a compiled path is exactly the single top-level key `field`.
 fn is_single_key(path: &Path, field: &str) -> bool {
     matches!(path.segments.as_slice(), [Segment::Key(k)] if k == field)
+}
+
+fn has_wildcard(path: &Path) -> bool {
+    path.segments.contains(&Segment::Wildcard)
 }
 
 /// Literals from the first condition that restricts `field` to a known set, or
@@ -154,7 +171,7 @@ impl Engine {
                     path,
                     op,
                     negate: m.negate,
-                    path_id: 0,
+                    path_id: PathId::Slot(0),
                 });
             }
             matches.sort_by_key(|m| match &m.op {
@@ -175,6 +192,7 @@ impl Engine {
         // `capture_terminals` clone the captured `String` once per occurrence
         // per record — worth ~40% of `evaluate_raw`.
         let mut paths: Vec<Path> = Vec::new();
+        let mut wildcard_paths: Vec<Path> = Vec::new();
         let intern = |paths: &mut Vec<Path>, path: &Path| -> usize {
             match paths.iter().position(|seen| seen == path) {
                 Some(id) => id,
@@ -186,7 +204,11 @@ impl Engine {
         };
         for rule in &mut compiled {
             for m in &mut rule.matches {
-                m.path_id = intern(&mut paths, &m.path);
+                m.path_id = if has_wildcard(&m.path) {
+                    PathId::Wildcard(intern(&mut wildcard_paths, &m.path))
+                } else {
+                    PathId::Slot(intern(&mut paths, &m.path))
+                };
             }
         }
         // Dedicated slots for the index keys, so `evaluate_raw` selects
@@ -287,14 +309,21 @@ impl Engine {
         Decision::Keep
     }
 
-    /// Whether one condition holds against an already-projected record.
-    fn match_fires_projected(m: &CompiledMatch, slots: &[Option<Cow<'_, str>>]) -> bool {
-        let value: Option<&str> = slots[m.path_id].as_deref();
-        let holds = match &m.op {
-            Op::Regex(re) => value.is_some_and(|v| re.is_match(v)),
-            Op::Equals(want) => value == Some(want.as_str()),
-            Op::AnyOf(set) => value.is_some_and(|v| set.contains(v)),
-            Op::Absent(want_absent) => value.is_some() != *want_absent,
+    /// Whether `value` satisfies `op`, for one value a path resolves to.
+    fn value_matches(op: &Op, value: &str) -> bool {
+        match op {
+            Op::Regex(re) => re.is_match(value),
+            Op::Equals(want) => value == want,
+            Op::AnyOf(set) => set.contains(value),
+            Op::Absent(_) => true,
+        }
+    }
+
+    /// Whether a condition holds, given whether any value satisfied its `op`.
+    fn condition_holds(m: &CompiledMatch, any: bool) -> bool {
+        let holds = match m.op {
+            Op::Absent(want_absent) => any != want_absent,
+            _ => any,
         };
         holds != m.negate
     }
@@ -302,30 +331,96 @@ impl Engine {
     /// Evaluate a record from its raw JSON bytes, parsing only the fields the
     /// ruleset references. Returns `Err` exactly when
     /// `serde_json::from_str::<LiteralValue>` would.
-    ///
-    /// Falls back to a full parse when any rule uses a `[*]` path: projection
-    /// captures only the first element that yields a scalar, which is not the
-    /// existential semantics `visit_values` implements.
     pub fn evaluate_raw(&self, record: &str) -> Result<Decision, serde_json::Error> {
-        if self.projection.has_wildcard() {
-            let LiteralValue(value) = serde_json::from_str(record)?;
-            return Ok(self.evaluate(&value));
-        }
         let slots = project(record, &self.projection)?;
         let event_source = slots[self.event_source_slot].as_deref();
         let event_name = slots[self.event_name_slot].as_deref();
         let candidates = self.index.candidates_for(event_source, event_name);
-        for (rule_idx, rule) in self.rules.iter().enumerate() {
-            if candidates.permits(rule_idx)
-                && rule
-                    .matches
-                    .iter()
-                    .all(|m| Self::match_fires_projected(m, &slots))
-            {
-                return Ok(Decision::Drop { rule_idx });
+        let mut decision = Decision::Keep;
+        let mut checks: Vec<WildcardCheck<'_>> = Vec::new();
+        'rules: for (rule_idx, rule) in self.rules.iter().enumerate() {
+            if !candidates.permits(rule_idx) {
+                continue;
+            }
+            let first_check = checks.len();
+            for m in &rule.matches {
+                match m.path_id {
+                    PathId::Slot(id) => {
+                        let any = slots[id]
+                            .as_deref()
+                            .is_some_and(|v| Self::value_matches(&m.op, v));
+                        if !Self::condition_holds(m, any) {
+                            checks.truncate(first_check);
+                            continue 'rules;
+                        }
+                    }
+                    PathId::Wildcard(path_id) => checks.push(WildcardCheck {
+                        rule_idx,
+                        path_id,
+                        condition: m,
+                        holds: None,
+                    }),
+                }
+            }
+            if checks.len() == first_check {
+                decision = Decision::Drop { rule_idx };
+                break;
             }
         }
-        Ok(Decision::Keep)
+        match Self::first_wildcard_drop(record, &mut checks)? {
+            Some(rule_idx) => Ok(Decision::Drop { rule_idx }),
+            None => Ok(decision),
+        }
+    }
+
+    /// The first rule in `checks` whose conditions all hold. Reads `record` at
+    /// most once per distinct path.
+    fn first_wildcard_drop(
+        record: &str,
+        checks: &mut [WildcardCheck<'_>],
+    ) -> Result<Option<usize>, serde_json::Error> {
+        let mut start = 0;
+        while start < checks.len() {
+            let rule_idx = checks[start].rule_idx;
+            let len = checks[start..]
+                .iter()
+                .take_while(|c| c.rule_idx == rule_idx)
+                .count();
+            let mut fires = true;
+            for i in start..start + len {
+                if checks[i].holds.is_none() {
+                    Self::resolve_path(record, &mut checks[i..])?;
+                }
+                if checks[i].holds == Some(false) {
+                    fires = false;
+                    break;
+                }
+            }
+            if fires {
+                return Ok(Some(rule_idx));
+            }
+            start += len;
+        }
+        Ok(None)
+    }
+
+    /// Fill in every check that shares the first one's path.
+    fn resolve_path(
+        record: &str,
+        checks: &mut [WildcardCheck<'_>],
+    ) -> Result<(), serde_json::Error> {
+        let path_id = checks[0].path_id;
+        let path = &checks[0].condition.path;
+        let mut same_path: Vec<&mut WildcardCheck<'_>> =
+            checks.iter_mut().filter(|c| c.path_id == path_id).collect();
+        let ops: Vec<&Op> = same_path.iter().map(|c| &c.condition.op).collect();
+        let any = match_scalars(record, path, ops.len(), &|i, value| {
+            Self::value_matches(ops[i], value)
+        })?;
+        for (check, any) in same_path.iter_mut().zip(any) {
+            check.holds = Some(Self::condition_holds(check.condition, any));
+        }
+        Ok(())
     }
 }
 
@@ -378,6 +473,60 @@ rules:
     }
 
     #[test]
+    fn a_wildcard_condition_does_not_outweigh_a_failed_one_after_it() {
+        let rules = br#"
+version: 2.0.0
+rules:
+  - name: Wildcard first
+    matches:
+      - field: a[*]
+        equals: x
+      - field: b
+        equals: y
+"#;
+        let engine = Engine::new(RuleSet::parse(rules).unwrap()).unwrap();
+        for (record, want) in [
+            (r#"{"a":["x"],"b":"z"}"#, Decision::Keep),
+            (r#"{"a":["x"],"b":"y"}"#, Decision::Drop { rule_idx: 0 }),
+        ] {
+            assert_eq!(engine.evaluate_raw(record).unwrap(), want, "{record}");
+        }
+    }
+
+    #[test]
+    fn rules_with_different_wildcard_paths_are_told_apart() {
+        let rules = br#"
+version: 2.0.0
+rules:
+  - name: Both
+    matches:
+      - field: a[*]
+        equals: x
+      - field: b[*]
+        equals: y
+  - name: Other value of the first path
+    matches:
+      - field: a[*]
+        equals: y
+  - name: No wildcard
+    matches:
+      - field: c
+        equals: z
+"#;
+        let engine = Engine::new(RuleSet::parse(rules).unwrap()).unwrap();
+        for (record, want) in [
+            (r#"{"a":["x"],"b":["y"],"c":"z"}"#, Some(0)),
+            (r#"{"a":["y"],"b":["y"],"c":"z"}"#, Some(1)),
+            (r#"{"a":["x","y"],"b":["x"]}"#, Some(1)),
+            (r#"{"a":["x"],"b":["x"],"c":"z"}"#, Some(2)),
+            (r#"{"a":["x"],"b":["x"]}"#, None),
+        ] {
+            let want = want.map_or(Decision::Keep, |rule_idx| Decision::Drop { rule_idx });
+            assert_eq!(engine.evaluate_raw(record).unwrap(), want, "{record}");
+        }
+    }
+
+    #[test]
     fn a_wildcard_rule_does_not_change_how_serde_private_keys_are_read() {
         let rule = r#"
 version: 2.0.0
@@ -397,7 +546,7 @@ rules:
 "#;
         let build = |yaml: &str| Engine::new(RuleSet::parse(yaml.as_bytes()).unwrap()).unwrap();
         let projected = build(rule);
-        let full_parse = build(&format!("{}{wildcard}", rule.trim_end()));
+        let with_wildcard = build(&format!("{}{wildcard}", rule.trim_end()));
         let cases = [
             (
                 r#"{"eventName":"X","a":{"$serde_json::private::RawValue":"{\"b\":\"evil\"}"}}"#,
@@ -414,7 +563,11 @@ rules:
         ];
         for (record, want) in cases {
             assert_eq!(projected.evaluate_raw(record).unwrap(), want, "{record}");
-            assert_eq!(full_parse.evaluate_raw(record).unwrap(), want, "{record}");
+            assert_eq!(
+                with_wildcard.evaluate_raw(record).unwrap(),
+                want,
+                "{record}"
+            );
         }
     }
 
