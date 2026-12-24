@@ -106,7 +106,7 @@ Create the function with `--package-type Image`, the matching `--architectures`,
 
 ## Required IAM actions
 
-Every binary needs these three, regardless of topology:
+Every binary needs these three, regardless of topology. The source, destination and `s3://` rules buckets must be in the function's region: requests to another region fail. A dry run does not show this for the destination bucket, because it writes nothing.
 
 **Source bucket (read):**
 
@@ -267,7 +267,7 @@ If you run `lambda-s3`, `lambda-sns` or `lambda-eventbridge`:
 1. Configure an **on-failure destination** (or DLQ) on the function's async invocation config. This is the piece that makes a repeated failure recoverable instead of silent — it matters for every hard failure, not just oversized objects.
 2. Size the **timeout** against your largest expected object, not your median one, and alarm on Lambda `Duration` approaching it. Add 16 seconds: when the rules endpoint hangs, a rules refresh can take that long before the cached rules are used. Lambda's default of 3 seconds is too short.
 
-   When S3 stops answering, one attempt gives up after 30 seconds for a download, or 30 seconds plus 1 second per 64 KiB sent for an upload (158 seconds for an 8 MiB part, 300 at most). Completing a multipart upload can take 300 seconds. Each request is tried up to three times. A function timeout shorter than one attempt means a stalled request is never retried within the invocation, and the event is redelivered instead.
+   When S3 stops answering, one attempt gives up after 30 seconds for a download, or 30 seconds plus 1 second per 64 KiB sent, rounded up to a power of two, for an upload (158 seconds for an 8 MiB part, 300 at most). Completing a multipart upload can take 300 seconds. Each request is tried up to three times. A function timeout shorter than one attempt means a stalled request is never retried within the invocation, and the event is redelivered instead.
 3. Leave `on_object_too_large: stream`. `error` converts "large object" from a mode switch into a permanent failure.
 
 ## Rollout guidance
