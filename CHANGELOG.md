@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`cli filter` refuses a source or destination with an unsupported URI scheme** (`S3://`, `s3a://`, `file://`). It took the destination as a local path, wrote the output to a folder named `S3:`, and reported success.
 - **The Rust compiler is pinned** in `rust-toolchain.toml`, which CI and the release now use. They took the newest stable on the day, so a tag could not be rebuilt with the same compiler and a new release broke unrelated pull requests. Dependabot proposes updates.
 - **Documented source builds and `make lambda-build` use `--locked`.** With a stale `Cargo.lock` they built dependency versions nobody had checked.
+- **`make lambda-build` and the documented build command produce static musl binaries**, like the released ones. `--arm64` builds for glibc, which the distroless image does not have.
 - **`make ci` runs the dependency policy check that CI enforces** (bans, licenses, sources).
 - **Dependabot updates both CodeQL actions in one pull request.** Separate ones failed the scan.
 - **One crafted record can no longer make a whole log file unparsable.** `serde_json` 1.0.157's `RawValue` rejects any record holding an object whose first key is `$serde_json::private::RawValue`. The file was then copied unfiltered, or not delivered under `on_parse_error: error`. Records are now captured without `RawValue`, which also saves buffer mode a second scan of each one. No release was affected.

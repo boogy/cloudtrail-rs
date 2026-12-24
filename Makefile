@@ -3,7 +3,7 @@
 
 # ---- config ------------------------------------------------------------
 CARGO        ?= cargo
-LAMBDA_ARCH  ?= --arm64
+LAMBDA_ARCH  ?= --target aarch64-unknown-linux-musl
 COMPOSE_FILE := docker-compose.test.yml
 CLI_PKG      := cloudtrail-rs
 MUSL_TARGET  ?= x86_64-unknown-linux-musl
