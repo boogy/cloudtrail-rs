@@ -495,6 +495,14 @@ fn v2_example_keeps_security_evidence() {
             with(config, "/eventName", json!("PutConfigRule")),
         ),
         (
+            "web identity for another sandbox role",
+            with(
+                web_identity.clone(),
+                "/requestParameters/roleArn",
+                json!("arn:aws:iam::111122223333:role/admin"),
+            ),
+        ),
+        (
             "web identity outside the sandbox",
             with(
                 web_identity,

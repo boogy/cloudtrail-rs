@@ -338,7 +338,7 @@ rules:
         equals: AWS::KMS::Key
         negate: true
       - field: requestParameters.roleArn
-        regex: "^arn:aws:iam::111122223333:role/.*$"
+        equals: arn:aws:iam::111122223333:role/ci
       - field: userIdentity.type
         equals: Root
         negate: true
