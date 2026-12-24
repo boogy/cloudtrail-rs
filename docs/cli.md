@@ -104,9 +104,11 @@ Filters CloudTrail gzip objects through the exact same `buffer_run` / `stream_ru
 
 Any other URI scheme (`S3://`, `s3a://`, `file://`) is an error. For a local path that looks like one, write `./…`.
 
-Output is always gzip-faithful `.json.gz` with the canonical `application/x-gzip` / `gzip` content-type and content-encoding. Objects where every record is dropped are **not written** ("zero empty writes") — neither locally nor to S3. Any S3-side `source`/`dest` needs AWS credentials resolved the normal SDK way (env, profile, instance role, …).
+Output is always gzip-faithful `.json.gz` with the canonical `application/x-gzip` / `gzip` content-type and content-encoding. Objects where every record is dropped are **not written** ("zero empty writes") — neither locally nor to S3. Output of an earlier run at the same destination is left in place, so after changing the rules, filter into an empty destination. Any S3-side `source`/`dest` needs AWS credentials resolved the normal SDK way (env, profile, instance role, …).
 
 `filter` **refuses to write over any source object of the run** (`filter ./logs ./logs`, or overlapping directories or S3 prefixes such as `filter ./logs ./logs/sub` when a destination name is also a source) — the CLI's equivalent of the pipeline's self-trigger guard. Filtering in place destroys the original, and there is no undo for it. `behavior.dry_run` writes nothing, so it is exempt.
+
+The check compares bucket names, so it **cannot recognize an S3 access point alias** (`…-s3alias`) of the other side's bucket. Never use an alias on one side and its bucket, or another alias of it, on the other: where the keys overlap, the originals are overwritten.
 
 A new local output file gets the permissions of its local source file, limited by the umask, as with `cp`. A file that is replaced keeps its own. Directories, and files read from S3, get the umask default, so restrict the destination directory yourself if the logs are sensitive.
 
@@ -141,7 +143,7 @@ The document goes through the same `Settings::from_parts` validation `validate-s
 
 A batch does **not** stop at the first bad object. Every object is attempted, the summary still prints, and the failures are listed afterwards on stderr with a non-zero exit — so a large backfill tells you exactly which objects need a second pass instead of dying halfway with no report. Closing the output early (`| head`) does not stop it either.
 
-The source is listed in full first. If any part of it cannot be listed, such as an unreadable subdirectory, `filter` exits non-zero before processing anything.
+The source is listed in full first. If any part of it cannot be listed, such as an unreadable subdirectory, `filter` exits non-zero before processing anything. If nothing under it is in scope, including a mistyped `s3://` prefix, `filter` prints `no in-scope objects found under …` and exits zero.
 
 **Local → local (see filtering happen with plain folders, no AWS needed):**
 

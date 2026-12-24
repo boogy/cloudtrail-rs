@@ -273,7 +273,7 @@ cloudtrail-rs validate-settings examples/settings.example.yaml
 echo $?   # 0
 ```
 
-`path` is optional — omit it to validate the built-in defaults (plus any `CT_*` overrides already in the environment), the env-only deployment case. `CT_*` env vars are honoured exactly as in production, so the same command also doubles as a way to sanity-check a deployment's actual environment before it goes live. Exit code is non-zero, with the offending key named in the error, on any validation failure.
+`path` is optional — omit it to validate the file `SETTINGS_URI` names, if set, or else the built-in defaults, plus any `CT_*` overrides in the environment. `CT_*` env vars are honoured exactly as in production, so the same command also doubles as a way to sanity-check a deployment's actual environment before it goes live. Exit code is non-zero, with the offending key named in the error, on any validation failure.
 
 ## The YAML quoting trap
 
