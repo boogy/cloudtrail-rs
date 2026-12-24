@@ -98,7 +98,7 @@ cloudtrail-rs test examples/rules.example.yaml sample-cloudtrail-log.json.gz
 Filters CloudTrail gzip objects through the exact same `buffer_run` / `stream_run` the Lambda binaries use. `source` and `dest` are each independently auto-detected:
 
 - a **local file** — `source` filters that one object to `dest`: a file path, or an `s3://bucket/key` with the full object key (a prefix ending in `/` is refused);
-- a **local directory** — every in-scope object under it is filtered, mirroring each object's relative path into `dest` (a directory, created as needed). Key regexes match that relative path, so the default exclude skips `AWSLogs/…/CloudTrail-Digest/` but not a `CloudTrail-Digest/` folder directly under the directory you pass. Symlinked files are read; symlinked directories are skipped with a warning;
+- a **local directory** — every in-scope object under it is filtered, mirroring each object's relative path into `dest` (a directory, created as needed). Key regexes match that relative path, so the default exclude skips `AWSLogs/…/CloudTrail-Digest/` but not a `CloudTrail-Digest/` folder directly under the directory you pass. Symlinked files are read; symlinked directories are skipped with a warning. A file whose name is not valid UTF-8 is listed as failed;
 - an **`s3://bucket/prefix`** — every in-scope object under that prefix is filtered, batch-style, same as a local directory.
 
 Any other URI scheme (`S3://`, `s3a://`, `file://`) is an error. For a local path that looks like one, write `./…`.
@@ -107,7 +107,7 @@ Output is always gzip-faithful `.json.gz` with the canonical `application/x-gzip
 
 `filter` **refuses to write over any source object of the run** (`filter ./logs ./logs`, or overlapping directories or S3 prefixes such as `filter ./logs ./logs/sub` when a destination name is also a source) — the CLI's equivalent of the pipeline's self-trigger guard. Filtering in place destroys the original, and there is no undo for it. `behavior.dry_run` writes nothing, so it is exempt.
 
-It also **refuses to write two objects of one run to the same local file**, which happens on a case-insensitive disk (the macOS and Windows default) when two S3 keys differ only in case. The first is kept, the second is listed as failed, and the exit code is non-zero. A dry run does not detect this.
+It also **refuses to write two objects of one run to the same local file**, which happens on a case-insensitive disk (the macOS and Windows default) when two names differ only in case. The first is kept, the second is listed as failed, and the exit code is non-zero. A dry run does not detect this. A local destination that is a pipe, socket or device (`/dev/null`) is refused too, because writing replaces it.
 
 ### `--settings`: filter the way the deployment filters
 
