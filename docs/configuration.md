@@ -48,6 +48,7 @@ source:
 destination:
   bucket: YOUR-DESTINATION-BUCKET # required (or CT_DEST_BUCKET)
   key_prefix: "" # "" => key identical to source
+  include_source_bucket: false # true => {key_prefix}{source bucket}/{source key}; use with several source buckets
   expected_bucket_owner: null # 12-digit account id
 processing:
   mode: auto # auto | buffer | stream
@@ -86,6 +87,7 @@ observability:
 | `SETTINGS_URI`                    | — (bootstrap only)                  | `file://` location of the optional settings YAML document.                                                                                                                                                                                         | none (env-only deployment)                        |
 | `CT_DEST_BUCKET`                  | `destination.bucket`                | Destination bucket for filtered output. **Required** (here or in the file).                                                                                                                                                                        | —                                                 |
 | `CT_KEY_PREFIX`                   | `destination.key_prefix`            | Prefix prepended to the source key for the destination key. `""` = identical key.                                                                                                                                                                  | `""`                                              |
+| `CT_DEST_INCLUDE_SOURCE_BUCKET`   | `destination.include_source_bucket` | `true` writes to `{key_prefix}{source bucket}/{source key}`. Set it when `source.allowed_buckets` names several buckets: without it, the same key in two of them is one destination object and the later write replaces the earlier (the function warns at startup). Turning it on changes where new logs are written: update readers, and any destination IAM policy scoped to a key prefix. | `false` |
 | `CT_SOURCE_INCLUDE_KEY_REGEX`     | `source.include_key_regex`          | Source key must match this to be processed.                                                                                                                                                                                                        | `\.json\.gz$`                                     |
 | `CT_SOURCE_EXCLUDE_KEY_REGEX`     | `source.exclude_key_regex`          | Source key matching this is skipped (digests, Insights, folder markers).                                                                                                                                                                           | `(/CloudTrail-Digest/\|/CloudTrail-Insight/\|/$)` |
 | `CT_PROCESSING_MODE`              | `processing.mode`                   | `auto` \| `buffer` \| `stream`.                                                                                                                                                                                                                    | `auto`                                            |

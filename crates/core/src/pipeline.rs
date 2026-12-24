@@ -231,7 +231,11 @@ impl Pipeline {
 
                 let dest_bucket = self.settings.destination.bucket.clone();
                 let key_prefix = &self.settings.destination.key_prefix;
-                let dest_key = format!("{key_prefix}{}", object.key);
+                let dest_key = if self.settings.destination.include_source_bucket {
+                    format!("{key_prefix}{}/{}", object.bucket, object.key)
+                } else {
+                    format!("{key_prefix}{}", object.key)
+                };
 
                 // Exact match catches the trivial loop; the prefix test catches
                 // same-bucket output being read back in, where no single
@@ -926,6 +930,7 @@ mod tests {
             destination: Destination {
                 bucket: "dest-bucket".to_string(),
                 key_prefix: String::new(),
+                include_source_bucket: false,
                 expected_bucket_owner: None,
             },
             processing: Processing::default(),
@@ -1970,6 +1975,44 @@ rules:
 
         pipeline.handle(b"{}").await.expect("must succeed");
         assert!(store.contains("dest-bucket", "archive/logs/file.json.gz"));
+    }
+
+    #[tokio::test]
+    async fn include_source_bucket_keeps_equal_keys_of_two_buckets_apart() {
+        let store = Arc::new(InMemoryStore::new());
+        let a = gzip_bytes(&cloudtrail_body(&["ConsoleLogin"]));
+        let b = gzip_bytes(&cloudtrail_body(&["CreateUser"]));
+        store.seed("trail-a", "logs/f.json.gz", a.clone());
+        store.seed("trail-b", "logs/f.json.gz", b.clone());
+
+        let metrics = Arc::new(Metrics::default());
+        let (config, _src) = config_store(no_op_rules(), metrics.clone());
+        let decoder = Arc::new(StubDecoder(vec![item(
+            None,
+            vec![
+                object("trail-a", "logs/f.json.gz", None),
+                object("trail-b", "logs/f.json.gz", None),
+            ],
+        )]));
+        let mut settings = base_settings();
+        settings.destination.key_prefix = "archive/".to_string();
+        settings.destination.include_source_bucket = true;
+
+        let pipeline = Pipeline::new(
+            Arc::new(settings),
+            decoder,
+            store.clone(),
+            config,
+            metrics,
+            Arc::new(RecordingSink::new()),
+        );
+
+        pipeline.handle(b"{}").await.expect("must succeed");
+        for (bucket, body) in [("trail-a", a), ("trail-b", b)] {
+            let key = format!("archive/{bucket}/logs/f.json.gz");
+            let written = store.get("dest-bucket", &key).await.expect("delivered");
+            assert_eq!(gunzip(&written), gunzip(&body));
+        }
     }
 
     async fn unrecognized_buffer_pipeline(

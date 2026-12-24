@@ -440,6 +440,7 @@ fn validate_settings_shows_what_decides_which_objects_are_processed() {
         r"  source.include_key_regex:          \.log\.gz$",
         "  source.exclude_key_regex:          /skip/",
         "  destination.key_prefix:            \"\"",
+        "  destination.include_source_bucket: false",
         "  behavior.on_missing_object:        Error",
         "  behavior.on_unrecognized_object:   Copy",
         "  behavior.partial_batch_failures:   true",
