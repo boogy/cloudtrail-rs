@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: pr-label-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   label:
@@ -34,24 +34,34 @@ jobs:
           # Untrusted input: only ever read as a shell *variable*, never expanded
           # into the script body by the ${{ }} template engine.
           TITLE: ${{ github.event.pull_request.title }}
+          OLD_TITLE: ${{ github.event.changes.title.from }}
         run: |
           set -euo pipefail
 
-          # Strip an optional scope and the `!` breaking-change marker:
-          #   "fix(core)!: drop the record" -> "fix"
-          type="$(printf '%s' "$TITLE" | sed -n 's/^\([a-zA-Z]\{1,\}\)\((.*)\)\{0,1\}!\{0,1\}:.*/\1/p' | tr 'A-Z' 'a-z')"
+          label_for() {
+            local type
+            # Strip an optional scope and the `!` breaking-change marker:
+            #   "fix(core)!: drop the record" -> "fix"
+            type="$(printf '%s' "$1" | sed -n 's/^\([a-zA-Z]\{1,\}\)\((.*)\)\{0,1\}!\{0,1\}:.*/\1/p' | tr 'A-Z' 'a-z')"
+            case "$type" in
+              feat | feature | perf) echo enhancement ;;
+              fix | revert)          echo fix ;;
+              docs)                  echo documentation ;;
+              ci)                    echo ci ;;
+              build | deps)          echo build ;;
+            esac
+          }
 
-          case "$type" in
-            feat | feature | perf) label=enhancement ;;
-            fix | revert)          label=fix ;;
-            docs)                  label=documentation ;;
-            ci)                    label=ci ;;
-            build | deps)          label=build ;;
-            *)                     label= ;;
-          esac
+          label="$(label_for "$TITLE")"
+          old_label="$(label_for "$OLD_TITLE")"
+
+          if [ -n "$old_label" ] && [ "$old_label" != "$label" ]; then
+            echo "removing '$old_label', which the previous title mapped to"
+            gh pr edit "$PR" --remove-label "$old_label"
+          fi
 
           if [ -z "$label" ]; then
-            echo "title prefix '${type:-<none>}' maps to no category — leaving it for Other Changes"
+            echo "title prefix maps to no category — leaving it for Other Changes"
             exit 0
           fi
 
