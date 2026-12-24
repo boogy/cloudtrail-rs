@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The Rust compiler is pinned** in `rust-toolchain.toml`, which CI and the release now use. They took the newest stable on the day, so a tag could not be rebuilt with the same compiler and a new release broke unrelated pull requests. Dependabot proposes updates.
 - **Documented source builds and `make lambda-build` use `--locked`.** With a stale `Cargo.lock` they built dependency versions nobody had checked.
 - **`make ci` runs the dependency policy check that CI enforces** (bans, licenses, sources).
+- **`make version-check` fails when the version cannot be read.** It printed `ok` with an empty version. `make core-no-aws` no longer fails in a checkout whose path contains `aws-`.
 - **Dependabot updates both CodeQL actions in one pull request.** Separate ones failed the scan.
 - **One crafted record can no longer make a whole log file unparsable.** `serde_json` 1.0.157's `RawValue` rejects any record holding an object whose first key is `$serde_json::private::RawValue`. The file was then copied unfiltered, or not delivered under `on_parse_error: error`. Records are now captured without `RawValue`, which also saves buffer mode a second scan of each one. No release was affected.
 - **BREAKING: settings validation rejects a `source.exclude_key_regex` that matches every CloudTrail log key the include allows** (`\.json\.gz$`, `AWSLogs/`, `/CloudTrail`). Every log was skipped while its event was acknowledged. To process only other keys, narrow `include_key_regex`.
