@@ -96,6 +96,7 @@ version: ## Print the workspace version
 version-check: ## Fail if crates disagree on the version, or if TAG != that version (TAG defaults to the tag on HEAD)
 	@set -eu; \
 	vers="$$($(CARGO) metadata --no-deps --format-version 1 | jq -r '[.packages[].version] | unique | .[]')"; \
+	test -n "$$vers" || { echo "FAIL: cannot read the workspace version"; exit 1; }; \
 	if [ "$$(printf '%s\n' "$$vers" | wc -l | tr -d ' ')" != "1" ]; then \
 		echo "FAIL: workspace crates disagree on version:"; printf '  %s\n' $$vers; \
 		echo "  every crates/*/Cargo.toml must use 'version.workspace = true'"; exit 1; \
@@ -252,8 +253,8 @@ tree-features: ## Prove each lambda binary pulls in exactly one decode-* feature
 .PHONY: core-no-aws
 core-no-aws: ## Prove crates/core has zero AWS dependencies (hexagonal boundary)
 	@set -eu; \
-	tree="$$($(CARGO) tree --locked -p cloudtrail-rs-core -e normal --all-features)"; \
-	hits="$$(printf '%s\n' "$$tree" | grep -iE '(^|[^a-z])aws[-_]|smithy' || true)"; \
+	tree="$$($(CARGO) tree --locked -p cloudtrail-rs-core -e normal --all-features --prefix none -f '{p}')"; \
+	hits="$$(printf '%s\n' "$$tree" | cut -d' ' -f1 | grep -iE '(^|[^a-z])aws[-_]|smithy' || true)"; \
 	if [ -n "$$hits" ]; then \
 		echo "FAIL: cloudtrail-rs-core depends on AWS crates — the hexagonal"; \
 		echo "boundary (root CLAUDE.md invariant 1) says core reaches AWS only"; \
