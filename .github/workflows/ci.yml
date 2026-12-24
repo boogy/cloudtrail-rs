@@ -95,6 +95,7 @@ jobs:
       - name: MiniStack integration tests (coverage, no report)
         run: cargo llvm-cov --locked --no-report --workspace --all-features -- --ignored
       - name: Merge coverage report
+        shell: bash # adds pipefail
         run: cargo llvm-cov report --summary-only --ignore-filename-regex '/testkit/' | tee coverage.txt
       - name: Stop MiniStack
         if: always()
