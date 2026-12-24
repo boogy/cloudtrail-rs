@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ github.ref }}
+  # Only a newer push to the same PR cancels a run.
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
