@@ -135,7 +135,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`observability.log_level` / `CT_LOG_LEVEL` takes effect.** It was parsed and ignored. `debug` and `trace` apply to this project's code only.
 - **The CLI accepts AWS profiles that use IAM Identity Center (SSO) or `credential_process`.** Every `s3://` or `ssm://` command failed with an error about a missing cargo feature.
 - **A source archive built inside another git repository reports its own version**, not that repository's tag and commit.
-- **A local build reports `-dirty` after an edit in any crate.** The build script ran again only for a commit or tag, so a rebuilt binary could name a clean version it did not match. Release builds were never affected: CI sets the version.
+- **A local build reports `-dirty` after an edit in any crate, the root `Cargo.toml` or `Cargo.lock`.** The build script ran again only for a commit or tag, so a rebuilt binary could name a clean version it did not match. Release builds were never affected: CI sets the version.
 
 ### Documentation
 
