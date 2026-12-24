@@ -67,8 +67,10 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
-    // An edit in any crate makes the tree dirty.
+    // An edit in any crate or the workspace manifest makes the tree dirty.
     if own_repo {
         println!("cargo:rerun-if-changed=..");
+        println!("cargo:rerun-if-changed=../../Cargo.toml");
+        println!("cargo:rerun-if-changed=../../Cargo.lock");
     }
 }
