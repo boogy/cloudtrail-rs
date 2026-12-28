@@ -19,7 +19,9 @@ use async_trait::async_trait;
 use aws_config::BehaviorVersion;
 use bytes::Bytes;
 use clap::{Parser, Subcommand};
-use cloudtrail_rs_aws::{S3ConfigSource, S3ObjectStore, SsmConfigSource, load_aws_config};
+use cloudtrail_rs_aws::{
+    S3ConfigSource, S3ObjectStore, SsmConfigSource, load_aws_config, with_resolved_credentials,
+};
 use cloudtrail_rs_core::config::{
     Behavior, ConfigUri, KeyFilter, OnObjectTooLarge, OnParseError, OnUnrecognizedObject,
     Processing, ProcessingMode, RuleSet, Settings, Source,
@@ -451,6 +453,7 @@ async fn load_rules_bytes(uri: &str, expected_owner: Option<String>) -> anyhow::
         }
         ConfigUri::S3 { bucket, key } => {
             let conf = load_aws_config(BehaviorVersion::latest()).await;
+            let conf = with_resolved_credentials(conf).await?;
             let source =
                 S3ConfigSource::new(&conf, bucket, key).with_expected_owner(expected_owner);
             let (bytes, _version) = source.fetch().await?;
@@ -458,6 +461,7 @@ async fn load_rules_bytes(uri: &str, expected_owner: Option<String>) -> anyhow::
         }
         ConfigUri::Ssm { path } => {
             let conf = load_aws_config(BehaviorVersion::latest()).await;
+            let conf = with_resolved_credentials(conf).await?;
             let source = SsmConfigSource::new(&conf, path);
             let (bytes, _version) = source.fetch().await?;
             Ok(bytes)
