@@ -1655,7 +1655,11 @@ fn filter_refuses_a_destination_uri_it_would_treat_as_a_path() {
     let body = br#"{"Records":[{"eventName":"ConsoleLogin"}]}"#;
     std::fs::write(dir.join("a.json.gz"), gzip_bytes(body)).unwrap();
 
-    for dest in ["S3://bucket/out/a.json.gz", "file:///out/a.json.gz"] {
+    for dest in [
+        "S3://bucket/out/a.json.gz",
+        "file:///out/a.json.gz",
+        "s3:/bucket/out/a.json.gz",
+    ] {
         Command::cargo_bin("cloudtrail-rs")
             .unwrap()
             .current_dir(&dir)

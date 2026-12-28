@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A failed read from S3 logs its cause.** The log said only "streaming error".
 - **BREAKING: settings validation rejects a `destination.key_prefix` that is blank or starts or ends with whitespace.** Every log was written under a key its readers do not look at, without an error. The Lambda startup line now shows the destination bucket and prefix.
 - **`cli filter` refuses a source or destination with an unsupported URI scheme** (`S3://`, `s3a://`, `file://`). It took the destination as a local path, wrote the output to a folder named `S3:`, and reported success.
+- **`cli filter` refuses a source or destination that starts with `s3:/` and one slash.** It wrote the output to a local folder named `s3:` and reported success.
 - **The Rust compiler is pinned** in `rust-toolchain.toml`, which CI and the release now use. They took the newest stable on the day, so a tag could not be rebuilt with the same compiler and a new release broke unrelated pull requests. Dependabot proposes updates.
 - **Documented source builds and `make lambda-build` use `--locked`.** With a stale `Cargo.lock` they built dependency versions nobody had checked.
 - **`make ci` runs the dependency policy check that CI enforces** (bans, licenses, sources).
