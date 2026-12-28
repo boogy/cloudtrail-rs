@@ -139,7 +139,7 @@ Pass the deployment's settings document and a backfill selects and processes exa
 
 Ignored, because the command line already says it or there is no Lambda around it: the rest of `destination.*` (`dest` is the destination) and `rules.*` (`--rules` is), `sqs.*`, `processing.object_concurrency` (`filter` processes one object at a time), `behavior.on_config_error`, `behavior.partial_batch_failures`, `behavior.on_missing_object`, `observability.*`.
 
-The document goes through the same `Settings::from_parts` validation `validate-settings` and the Lambdas run, `CT_*` overrides included. So `destination.bucket` and `rules.uri` must be set and valid (`rules.uri` needs a scheme) even though `filter` does not use their values.
+The document goes through the same `Settings::from_parts` validation `validate-settings` and the Lambdas run, `CT_*` overrides included. So `source.allowed_buckets`, `destination.bucket` and `rules.uri` must be set and valid (`rules.uri` needs a scheme), even though `filter` does not use the last two.
 
 ### Failures
 
