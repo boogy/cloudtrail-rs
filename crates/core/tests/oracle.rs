@@ -562,6 +562,14 @@ fn shipped_example_keeps_security_evidence() {
                 "datadog-integration",
             ),
         ),
+        (
+            "DataDog Integration",
+            call(
+                "monitoring.amazonaws.com",
+                "DescribeAlarms",
+                "datadog-integration",
+            ),
+        ),
         ("Terraform State Operations", state.clone()),
         ("Kubernetes Service Accounts", irsa.clone()),
         ("Automated Tool Describe Operations", describe.clone()),
