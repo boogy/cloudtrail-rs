@@ -110,6 +110,8 @@ Output is always gzip-faithful `.json.gz` with the canonical `application/x-gzip
 
 The check compares bucket names, so it **cannot recognize an S3 access point alias** (`…-s3alias`) of the other side's bucket. Never use an alias on one side and its bucket, or another alias of it, on the other: where the keys overlap, the originals are overwritten.
 
+With a destination **inside** the source (`filter ./logs ./logs/filtered`), a second run also reads the first run's output and writes it again one level deeper (`filtered/filtered/…`). Use a destination outside the source, or add its path to `source.exclude_key_regex` in `--settings`. That replaces the default exclude, so keep its patterns too: `(^filtered/|/CloudTrail-Digest/|/CloudTrail-Insight/|/$)`. For an `s3://` source the pattern sees the full key: `^logs/filtered/`. Exclude only a directory that holds nothing but `filter` output: **excluded files are not protected from being overwritten**.
+
 A new local output file gets the permissions of its local source file, limited by the umask, as with `cp`. A file that is replaced keeps its own. Directories, and files read from S3, get the umask default, so restrict the destination directory yourself if the logs are sensitive.
 
 It also **refuses to write two objects of one run to the same local file**, which happens on a case-insensitive disk (the macOS and Windows default) when two names differ only in case. The first is kept, the second is listed as failed, and the exit code is non-zero. A dry run does not detect this. A local destination that is a pipe, socket or device (`/dev/null`) is refused too, because writing replaces it.
