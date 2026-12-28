@@ -33,6 +33,12 @@ updates:
     schedule:
       interval: weekly
 
+  # The MiniStack image in docker-compose.test.yml.
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule:
+      interval: weekly
+
   # Docker base images — bumps the pinned digest on gcr.io/distroless/static-debian13.
   - package-ecosystem: docker
     directory: "/docker"
