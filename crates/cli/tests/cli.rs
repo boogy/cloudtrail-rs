@@ -442,6 +442,31 @@ fn validate_settings_shows_the_rules_owner_unused_for_non_s3_rules() {
 }
 
 #[test]
+fn validate_settings_shows_the_rules_ttl_and_observability_settings() {
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate-settings")
+        .env("CT_DEST_BUCKET", "b")
+        .env("CT_SOURCE_BUCKETS", "trail-bucket")
+        .env("CT_RULES_URI", "file:///unused.yaml")
+        .env("CT_RULES_TTL_SECONDS", "31536000")
+        .env("CT_METRICS", "none")
+        .env("CT_LOG_LEVEL", "error")
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+
+    for line in [
+        "  rules.ttl_seconds:                 31536000",
+        "  observability.metrics:             None",
+        "  observability.namespace:           cloudtrail-rs",
+        "  observability.log_level:           error",
+    ] {
+        assert!(stdout.lines().any(|l| l == line), "{line:?} in {stdout}");
+    }
+}
+
+#[test]
 fn validate_settings_shows_what_decides_which_objects_are_processed() {
     let assert = Command::cargo_bin("cloudtrail-rs")
         .unwrap()
