@@ -151,6 +151,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The CLI loads `s3://` and `ssm://` rules when credentials take more than 3 seconds**, as with a `credential_process` helper that asks for an MFA code. The command failed after 8 seconds and started the helper three times. The limit is now 60 seconds.
 - **`mode: buffer` and `mode: stream` accept a `max_object_bytes` below `stream_threshold_bytes`.** Only `auto` uses the threshold, but every mode was refused at startup.
 - **`cli filter s3://…` fails when a bucket listing is cut short.** A truncated page without a continuation token, which some S3-compatible stores can return, was taken as the last one, so the remaining logs were skipped and the run reported success.
+- `cli filter` of a single file to a local path ending in `/` says that the destination must be a file. It failed with a confusing write error and could leave an empty directory. A dry run, or a run that drops every record, is now refused too.
 - **`observability.log_level` / `CT_LOG_LEVEL` takes effect.** It was parsed and ignored. `debug` and `trace` apply to this project's code only.
 - **The CLI accepts AWS profiles that use IAM Identity Center (SSO), `credential_process` or `aws login`.** Every `s3://` or `ssm://` command failed with an error about a missing cargo feature.
 - **A source archive built inside another git repository reports its own version**, not that repository's tag and commit.
