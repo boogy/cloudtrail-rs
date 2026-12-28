@@ -324,20 +324,6 @@ rules:
   # SECURITY SERVICES
   # ============================================================================
 
-  # Filter AWS Security Hub findings collection
-  - name: Security Hub Findings Collection
-    matches:
-      - field: eventName
-        regex: "^(BatchImportFindings|GetFindings)$"
-      - field: eventSource
-        regex: "^securityhub\\.amazonaws\\.com$"
-      - field: userIdentity.type
-        regex: "^AssumedRole$"
-      - field: userIdentity.sessionContext.sessionIssuer.arn
-        regex: "^arn:aws:iam::\\d{12}:role/aws-service-role/securityhub\\.amazonaws\\.com/AWSServiceRoleForSecurityHub$"
-      - field: errorCode
-        absent: true
-
   # Filter GuardDuty internal operations
   - name: GuardDuty Internal Operations
     matches:

@@ -354,9 +354,9 @@ mod tests {
     const EXAMPLE_RULES: &[u8] = include_bytes!("../../tests/fixtures/rules.example.yaml");
 
     #[test]
-    fn parses_example_ruleset_to_25_rules_with_expected_match_counts() {
+    fn parses_example_ruleset_to_24_rules_with_expected_match_counts() {
         let rule_set = RuleSet::parse(EXAMPLE_RULES).expect("example ruleset must parse");
-        assert_eq!(rule_set.rules.len(), 25);
+        assert_eq!(rule_set.rules.len(), 24);
 
         let expected: &[(&str, usize)] = &[
             ("EKS KMS Operations", 5),
@@ -376,7 +376,6 @@ mod tests {
             ("DynamoDB Auto Scaling", 4),
             ("VPC Flow Logs", 5),
             ("Route53 Health Checks", 5),
-            ("Security Hub Findings Collection", 5),
             ("GuardDuty Internal Operations", 5),
             ("CodeBuild Operations", 4),
             ("CodePipeline Executions", 4),

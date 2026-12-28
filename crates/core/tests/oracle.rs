@@ -17,7 +17,7 @@ fn engine() -> Engine {
 }
 
 /// Built once and shared: constructing an `Engine` per generated case is a
-/// repeat compile of the same 25-rule ruleset and dominates the runtime of
+/// repeat compile of the same ruleset and dominates the runtime of
 /// `raw_agrees_with_linear_on_generated_records`.
 fn cached_engine() -> &'static Engine {
     static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
@@ -608,14 +608,6 @@ fn shipped_example_keeps_security_evidence() {
                 "UpdateTable",
                 "aws-service-role/dynamodb.application-autoscaling.amazonaws.com/\
                  AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
-            ),
-        ),
-        (
-            "Security Hub Findings Collection",
-            call(
-                "securityhub.amazonaws.com",
-                "GetFindings",
-                "aws-service-role/securityhub.amazonaws.com/AWSServiceRoleForSecurityHub",
             ),
         ),
         (

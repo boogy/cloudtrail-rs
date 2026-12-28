@@ -583,9 +583,9 @@ rules:
     }
 
     #[test]
-    fn consolelogin_record_survives_all_25_rules() {
+    fn consolelogin_record_survives_all_24_rules() {
         let rule_set = RuleSet::parse(EXAMPLE_RULES).expect("example ruleset must parse");
-        assert_eq!(rule_set.rules.len(), 25);
+        assert_eq!(rule_set.rules.len(), 24);
         let engine = Engine::new(rule_set).expect("example ruleset must compile");
         let record = json!({
             "eventName": "ConsoleLogin",
@@ -713,7 +713,7 @@ rules:
     }
 
     /// Deterministic corpus of CloudTrail-shaped records, varied enough to
-    /// exercise both drops and keeps across all 25 example rules.
+    /// exercise both drops and keeps across the example rules.
     fn corpus() -> Vec<Value> {
         let event_sources: [Option<&str>; 8] = [
             Some("kms.amazonaws.com"),

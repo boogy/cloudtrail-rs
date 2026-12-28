@@ -79,8 +79,8 @@ fn validate_example_ruleset_exits_zero_and_warns_about_always_rules() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("25"),
-        "expected the rule count (25) in stdout, got stdout: {stdout}"
+        stdout.contains("24 rules"),
+        "expected the rule count (24) in stdout, got stdout: {stdout}"
     );
 }
 
