@@ -2377,6 +2377,115 @@ fn filter_shows_a_multipart_upload_it_could_not_abort() {
     std::fs::remove_file(&input_path).unwrap();
 }
 
+/// Answers every request with a one-rule document, in the shape S3 and SSM each expect.
+fn rules_endpoint() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && conn.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let length = String::from_utf8_lossy(&head)
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map_or(0, |n| n.parse().unwrap());
+            std::io::copy(&mut (&conn).take(length), &mut std::io::sink()).unwrap();
+            let rules = r#"{"version":"1.0.0","rules":[{"name":"r","matches":[{"field_name":"eventName","regex":"^Decrypt$"}]}]}"#;
+            let body = if head.starts_with(b"POST") {
+                serde_json::json!({"Parameter": {"Name": "/ct/rules", "Value": rules, "Version": 1}})
+                    .to_string()
+            } else {
+                rules.to_string()
+            };
+            let body_sent = if head.starts_with(b"HEAD") { "" } else { &body };
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nETag: \"1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_sent}",
+                body.len()
+            );
+        }
+    });
+    endpoint
+}
+
+#[test]
+fn unsigned_rules_load_without_credentials() {
+    let output = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .args(["validate", "s3://public-bucket/rules.json"])
+        .env_clear()
+        .env("HOME", "/nonexistent")
+        .env("AWS_CONFIG_FILE", "/dev/null")
+        .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+        .env("AWS_REGION", "us-east-1")
+        .env("AWS_ENDPOINT_URL", rules_endpoint())
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+        .env("AWS_AUTH_SCHEME_PREFERENCE", "noAuth")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_rules_load_when_credentials_take_longer_than_a_request_may() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let endpoint = rules_endpoint();
+    let runs = ["s3://rules-bucket/rules.json", "ssm:///ct/rules"].map(|uri| {
+        let endpoint = endpoint.clone();
+        std::thread::spawn(move || {
+            let dir = temp_path("slow-credentials");
+            std::fs::create_dir(&dir).unwrap();
+            let (helper, starts, config) =
+                (dir.join("helper"), dir.join("starts"), dir.join("config"));
+            std::fs::write(
+                &helper,
+                format!(
+                    "#!/bin/sh\necho x >> '{}'\nsleep 4\n\
+                     echo '{{\"Version\":1,\"AccessKeyId\":\"x\",\"SecretAccessKey\":\"x\"}}'\n",
+                    starts.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&helper, PermissionsExt::from_mode(0o700)).unwrap();
+            std::fs::write(
+                &config,
+                format!("[default]\ncredential_process = {}\n", helper.display()),
+            )
+            .unwrap();
+            let output = Command::cargo_bin("cloudtrail-rs")
+                .unwrap()
+                .args(["validate", uri])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", "/nonexistent")
+                .env("AWS_CONFIG_FILE", &config)
+                .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+                .env("AWS_REGION", "us-east-1")
+                .env("AWS_ENDPOINT_URL", endpoint)
+                .env("AWS_EC2_METADATA_DISABLED", "true")
+                .output()
+                .unwrap();
+            let starts = std::fs::read_to_string(&starts).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            (uri, output, starts)
+        })
+    });
+    for run in runs {
+        let (uri, output, starts) = run.join().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{uri}: {stderr}");
+        assert_eq!(starts, "x\n", "{uri}: helper starts");
+    }
+}
+
 #[test]
 fn sso_and_credential_process_profiles_are_supported() {
     for (profile, reason) in [

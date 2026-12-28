@@ -1013,6 +1013,7 @@ version = "0.6.3"
 dependencies = [
  "async-trait",
  "aws-config",
+ "aws-credential-types",
  "aws-sdk-s3",
  "aws-sdk-ssm",
  "aws-smithy-http-client",

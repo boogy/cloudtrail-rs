@@ -130,6 +130,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`ObjectsCopiedUnparsed` counts only completed copies.** A failed write was counted, then counted again on redelivery.
 - **A rule is indexed by any condition on `eventSource` or `eventName` that has literals.** Only the first was tried, so `absent: false` or an open-ended regex before an `any_of` on the same field left the rule in the `always` bucket and could fail `validate --max-unindexed`. The records dropped are the same.
 - `cli filter --settings` honours `processing.multipart_part_bytes`.
+- **The CLI loads `s3://` and `ssm://` rules when credentials take more than 3 seconds**, as with a `credential_process` helper that asks for an MFA code. The command failed after 8 seconds and started the helper three times. The limit is now 60 seconds.
 - **`mode: buffer` and `mode: stream` accept a `max_object_bytes` below `stream_threshold_bytes`.** Only `auto` uses the threshold, but every mode was refused at startup.
 - **`cli filter s3://…` fails when a bucket listing is cut short.** A truncated page without a continuation token, which some S3-compatible stores can return, was taken as the last one, so the remaining logs were skipped and the run reported success.
 - **`observability.log_level` / `CT_LOG_LEVEL` takes effect.** It was parsed and ignored. `debug` and `trace` apply to this project's code only.
