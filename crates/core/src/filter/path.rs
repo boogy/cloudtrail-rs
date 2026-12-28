@@ -64,8 +64,8 @@ impl std::fmt::Display for PathParseError {
 /// Parse a dot path with optional array subscripts:
 /// `resources[0].ARN`, `resources[*].ARN`, `userIdentity.sessionContext.sessionIssuer.arn`.
 ///
-/// An empty path, an empty segment (`a..b`, `.a`, `a.`), an unclosed `[`, or a
-/// subscript that is neither `*` nor a non-negative integer is an error.
+/// An empty path, an empty segment (`a..b`, `.a`, `a.`), an unclosed `[`, a
+/// `]` without `[`, or a subscript that is neither `*` nor a non-negative integer is an error.
 pub fn parse_path(s: &str) -> Result<Path, PathParseError> {
     if s.is_empty() {
         return Err(PathParseError("empty field path".into()));
@@ -78,6 +78,9 @@ pub fn parse_path(s: &str) -> Result<Path, PathParseError> {
         };
         if name.is_empty() {
             return Err(PathParseError(format!("empty path segment in {s:?}")));
+        }
+        if name.contains(']') {
+            return Err(PathParseError(format!("']' without '[' in {s:?}")));
         }
         segments.push(Segment::Key(name.to_string()));
         while !rest.is_empty() {
@@ -260,7 +263,7 @@ mod tests {
     fn rejects_malformed_paths() {
         for bad in [
             "", "a.", ".a", "a[", "a[]", "a[x]", "a[-1]", "a..b", "a[0]y*]", "a[0]y5]", "a[0]x",
-            "a[0]5]",
+            "a[0]5]", "a0].b", "a]", "a][0]",
         ] {
             assert!(
                 parse_path(bad).is_err(),
