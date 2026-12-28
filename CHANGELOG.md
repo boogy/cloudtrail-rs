@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - **The example rule for Kubernetes service accounts needs your account ID and source addresses.** It dropped every `AssumeRoleWithWebIdentity` for a role with a matching name, in any account and from any address, so the use of a stolen service account token left no record. **If you copied this rule, compare it with the new version** and set both values. The v2 example dropped web-identity sign-ins to every role of its sandbox account; it now names one role.
+- **Five example rules drop only what their name says.** They were too broad, so stolen credentials could act without leaving a record. **If you copied one, compare it with the new version** and set your own role, bucket and account:
+  - "IAM Session Renewals" dropped a session for any role, in any account. It now names the assumed role.
+  - "Terraform State Operations" accepted any bucket and any `terraform-*` role. It now names one of each.
+  - "S3 writes to the known noisy bucket" matched every bucket starting with `build-artifacts-`. It now names one.
+  - "DataDog Integration" dropped every `Get*` call, `GetPasswordData` and `GetLogEvents` included. Of these it now drops only `GetMetricData` and `GetMetricStatistics`.
+  - "ECR image pulls from non-production roles" also dropped pulls by production roles with a path, such as `role/app/prod-api`.
 - **The v2 example rule for KMS decrypts names one role.** It dropped every successful `Decrypt` an assumed role made through an AWS service, in any account, so stolen role credentials reading KMS-encrypted S3 objects left no decrypt record. **If you copied this rule, compare it with the new version** and set your role.
 - **A rule with `[*]` no longer multiplies memory use.** With one in the ruleset every record was parsed into a full tree, about 100 times its size for a record made of tiny objects: a 12 KB gzip file took 780 MB. Memory is now the same as without `[*]`, and the other rules are no longer slowed down.
 - **A malformed event can no longer write its whole payload to the log.** The decode error quoted a wrongly typed string in full, up to the size of the message, on every redelivery. Errors now keep the first and last 256 bytes. An event naming a key over 1,024 bytes or a bucket over 255, which S3 cannot have sent, is refused as undecodable.

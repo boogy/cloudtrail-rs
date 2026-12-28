@@ -19,7 +19,7 @@
 #   Stolen role credentials look like `type: AssumedRole` too, so name the role
 #   or resource. The caller chooses `userAgent`, `roleSessionName` and the
 #   session name in `principalId`: never drop on those alone.
-#   REPLACE account 123456789012 and its role and repository names with yours.
+#   REPLACE account 123456789012 and its role, repository and bucket names with yours.
 #
 # WHAT A CONDITION LOOKS LIKE
 #   - field:  a dotted path, with optional `[N]` / `[*]` array subscripts
@@ -229,7 +229,7 @@ rules:
       - field: requestParameters.repositoryName
         equals: base-images
       - field: userIdentity.sessionContext.sessionIssuer.arn
-        regex: "^arn:aws:iam::\\d{12}:role/prod-.*$"
+        regex: "^arn:aws:iam::\\d{12}:role/(.*/)?prod-.*$"
         negate: true
       - field: userIdentity.sessionContext.sessionIssuer.arn
         absent: false
@@ -293,7 +293,7 @@ rules:
       - field: resources[0].type
         equals: AWS::S3::Object
       - field: resources[0].ARN
-        regex: "^arn:aws:s3:::build-artifacts-[a-z0-9-]+/.*$"
+        regex: "^arn:aws:s3:::build-artifacts-prod/.*$"
       - field: userIdentity.type
         equals: Root
         negate: true

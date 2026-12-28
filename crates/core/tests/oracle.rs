@@ -347,6 +347,11 @@ fn v2_example_keeps_security_evidence() {
         "/requestParameters",
         json!({"repositoryName": "base-images"}),
     );
+    let artifact = with(
+        call(s3, "PutObject", "ci"),
+        "/resources",
+        json!([{"type": "AWS::S3::Object", "ARN": "arn:aws:s3:::build-artifacts-prod/k"}]),
+    );
     let describe = call(
         "ec2.amazonaws.com",
         "DescribeInstances",
@@ -394,6 +399,7 @@ fn v2_example_keeps_security_evidence() {
             "Config rule evaluations that carry a session",
             config.clone(),
         ),
+        ("S3 writes to the known noisy bucket", artifact.clone()),
         (
             "Events touching any sandbox-account resource",
             with(
@@ -436,9 +442,17 @@ fn v2_example_keeps_security_evidence() {
         (
             "root object delete",
             with(
-                as_root(call(s3, "DeleteObject", "app")),
-                "/resources",
-                json!([{"type": "AWS::S3::Object", "ARN": "arn:aws:s3:::build-artifacts-x/k"}]),
+                as_root(artifact.clone()),
+                "/eventName",
+                json!("DeleteObject"),
+            ),
+        ),
+        (
+            "write to a bucket with a similar name",
+            with(
+                artifact,
+                "/resources/0/ARN",
+                json!("arn:aws:s3:::build-artifacts-evil/k"),
             ),
         ),
         (
@@ -492,6 +506,14 @@ fn v2_example_keeps_security_evidence() {
                 json!("payments"),
             ),
         ),
+        (
+            "production pull by a role with a path",
+            with(
+                ecr.clone(),
+                "/userIdentity/sessionContext/sessionIssuer/arn",
+                json!("arn:aws:iam::123456789012:role/app/prod-api"),
+            ),
+        ),
         ("root ECR pull", as_root(ecr)),
         ("root describe", as_root(describe)),
         (
@@ -538,8 +560,17 @@ fn shipped_example_keeps_security_evidence() {
             json!("Terraform/1.9.2"),
         ),
         "/requestParameters",
-        json!({"key": "prod/terraform.tfstate"}),
+        json!({"bucketName": "tfstate-prod-euw1", "key": "prod/terraform.tfstate"}),
     );
+    let renewal = with(
+        call(sts, "AssumeRole", "deploy-automation"),
+        "/requestParameters",
+        json!({
+            "roleArn": "arn:aws:iam::123456789012:role/deploy-target",
+            "roleSessionName": "botocore-session-1",
+        }),
+    );
+    let datadog = "datadog-integration";
     let irsa = with(
         with(
             call(sts, "AssumeRoleWithWebIdentity", "app"),
@@ -554,14 +585,7 @@ fn shipped_example_keeps_security_evidence() {
             "Service Role STS Operations",
             call(sts, "AssumeRole", "aws-service-role/x.amazonaws.com/X"),
         ),
-        (
-            "IAM Session Renewals",
-            with(
-                call(sts, "AssumeRole", "deploy-automation"),
-                "/requestParameters",
-                json!({"roleSessionName": "botocore-session-1"}),
-            ),
-        ),
+        ("IAM Session Renewals", renewal.clone()),
         (
             "DataDog Integration",
             call(
@@ -577,6 +601,10 @@ fn shipped_example_keeps_security_evidence() {
                 "DescribeAlarms",
                 "datadog-integration",
             ),
+        ),
+        (
+            "DataDog Integration",
+            call("monitoring.amazonaws.com", "GetMetricData", datadog),
         ),
         ("Terraform State Operations", state.clone()),
         ("Kubernetes Service Accounts", irsa.clone()),
@@ -666,6 +694,38 @@ fn shipped_example_keeps_security_evidence() {
             ),
         ),
         (
+            "session for another role",
+            with(
+                renewal,
+                "/requestParameters/roleArn",
+                json!("arn:aws:iam::999999999999:role/admin"),
+            ),
+        ),
+        (
+            "Windows password read by DataDog",
+            call("ec2.amazonaws.com", "GetPasswordData", datadog),
+        ),
+        (
+            "log read by DataDog",
+            call("logs.amazonaws.com", "GetLogEvents", datadog),
+        ),
+        (
+            "state written to another bucket",
+            with(
+                state.clone(),
+                "/requestParameters/bucketName",
+                json!("other-bucket"),
+            ),
+        ),
+        (
+            "state read by a similarly named role",
+            with(
+                state.clone(),
+                "/userIdentity/sessionContext/sessionIssuer/arn",
+                json!("arn:aws:iam::123456789012:role/terraform-other"),
+            ),
+        ),
+        (
             "state read by another role",
             with(
                 state,
@@ -717,7 +777,10 @@ fn indexed_agrees_with_linear_when_an_any_event_source_rule_shares_anothers_buck
     let record = json!({
         "eventSource": "sts.amazonaws.com",
         "eventName": "AssumeRole",
-        "requestParameters": {"roleSessionName": "botocore-session-12345"},
+        "requestParameters": {
+            "roleArn": "arn:aws:iam::123456789012:role/deploy-target",
+            "roleSessionName": "botocore-session-12345"
+        },
         "userIdentity": {
             "type": "AssumedRole",
             "sessionContext": {"sessionIssuer": {

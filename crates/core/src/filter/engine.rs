@@ -663,7 +663,10 @@ rules:
         // rule via its eventName index entry, and its other conditions fire.
         let record = json!({
             "eventName": "AssumeRole",
-            "requestParameters": { "roleSessionName": "botocore-session-1690000000" },
+            "requestParameters": {
+                "roleArn": "arn:aws:iam::123456789012:role/deploy-target",
+                "roleSessionName": "botocore-session-1690000000"
+            },
             "userIdentity": {
                 "type": "AssumedRole",
                 "sessionContext": { "sessionIssuer": {
