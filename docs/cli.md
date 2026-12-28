@@ -28,7 +28,7 @@ Builds the `Engine` from the rules document, prints rule/pattern counts, and war
 
 ```sh
 cloudtrail-rs validate examples/rules.example.yaml
-# 25 rules, 120 patterns compiled
+# 24 rules, 115 patterns compiled
 # warning: rule "AWS Config Recorder" not indexed (eventSource regex ".*\.amazonaws\.com$", eventName regex "^(Describe|List|Get).*$" could not be reduced to a fixed set of literals): checked against every record
 # warning: rule "Automated Tool Describe Operations" not indexed (eventName regex "^Describe.*$" could not be reduced to a fixed set of literals): checked against every record
 echo $?   # 0
@@ -39,7 +39,7 @@ echo $?   # 0
 ```sh
 cloudtrail-rs validate examples/rules.example.yaml --max-unindexed 5
 # ...same warnings as above...
-# error: 2 of 25 rules (8%) could not be indexed, exceeding --max-unindexed 5
+# error: 2 of 24 rules (9%) could not be indexed, exceeding --max-unindexed 5
 echo $?   # 1
 ```
 
