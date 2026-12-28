@@ -2389,6 +2389,10 @@ fn sso_and_credential_process_profiles_are_supported() {
              sso_account_id = 123456789012\nsso_role_name = reader",
             "sso/cache",
         ),
+        (
+            "login_session = arn:aws:iam::123456789012:user/reader",
+            "login/cache",
+        ),
     ] {
         let config = temp_path("aws-config");
         std::fs::write(&config, format!("[default]\n{profile}\n")).unwrap();
