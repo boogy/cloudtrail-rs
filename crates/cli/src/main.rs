@@ -800,7 +800,16 @@ fn batch_dest_key(dst: &Location, rel: &str) -> anyhow::Result<String> {
 /// exact path given. S3: the prefix is the full object key.
 fn single_dest_key(dst: &Location) -> anyhow::Result<String> {
     match dst {
-        Location::Local(path) => Ok(path.to_string_lossy().into_owned()),
+        Location::Local(path) => {
+            let key = path.to_string_lossy().into_owned();
+            if key.ends_with(std::path::is_separator) {
+                anyhow::bail!(
+                    "local destination for a single file must be a file path, \
+                     not a directory"
+                );
+            }
+            Ok(key)
+        }
         Location::S3 { prefix, .. } => {
             if prefix.is_empty() || prefix.ends_with('/') {
                 anyhow::bail!(
@@ -1651,6 +1660,15 @@ mod tests {
         assert_eq!(
             single_dest_key(&dst("out/a.json.gz")).unwrap(),
             "out/a.json.gz"
+        );
+    }
+
+    #[test]
+    fn single_file_to_a_local_path_ending_in_a_slash_is_refused() {
+        assert!(single_dest_key(&Location::Local("missing/".into())).is_err());
+        assert_eq!(
+            single_dest_key(&Location::Local("missing/a.json.gz".into())).unwrap(),
+            "missing/a.json.gz"
         );
     }
 
