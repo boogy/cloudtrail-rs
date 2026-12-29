@@ -25,7 +25,7 @@ cargo test -p cloudtrail-rs-core --all-features --test mode_parity
 cargo test -p cloudtrail-rs-core --all-features metrics
 ```
 
-`mode_parity` is the buffer-vs-stream equivalence harness: the mode is chosen by object **size**, so the two must agree on survivors, output bytes, failure classification and every counter, or an object changes meaning at `stream_threshold_bytes`. Each case asserts both reconciliation identities from [Metrics](metrics.md). **Any change to `process/buffer.rs` or `process/stream.rs` belongs in that file as a new case**, not only in the module's own unit tests.
+`mode_parity` is the buffer-vs-stream equivalence harness: the mode is chosen by object **size**, so the two must agree on survivors, output bytes, failure classification and every counter, or an object changes meaning at `stream_threshold_bytes`. At `gzip_level: 1` or with `gzip_chunks` above 1 the compressed bytes may differ, never the payload. Each case asserts both reconciliation identities from [Metrics](metrics.md). **Any change to `process/buffer.rs` or `process/stream.rs` belongs in that file as a new case**, not only in the module's own unit tests.
 
 First-time setup installs every dev/release tool and the musl cross-targets:
 

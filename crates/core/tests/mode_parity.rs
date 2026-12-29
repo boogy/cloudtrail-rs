@@ -534,7 +534,7 @@ async fn an_unparseable_record_survives_inside_a_written_object_and_is_counted()
 }
 
 // ---------------------------------------------------------------------------
-// The one deliberate gap in byte parity
+// The deliberate gaps in byte parity
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -574,4 +574,60 @@ async fn gzip_chunks_changes_the_framing_but_not_the_payload() {
         "gzip_chunks above 1 must reach buffer mode; identical bytes mean the \
          setting was silently ignored"
     );
+}
+
+#[tokio::test]
+async fn every_gzip_level_keeps_the_payload_and_counters() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut hex = |len: usize| -> String {
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                char::from_digit((state % 16) as u32, 16).expect("a hex digit")
+            })
+            .collect()
+    };
+    // The 70,000-byte record is larger than buffer mode's encoder buffer.
+    let records: Vec<String> = (0..2000)
+        .map(|i| {
+            let len = if i == 1000 { 70_000 } else { 32 + i % 200 };
+            let name = if i % 3 == 0 {
+                "Decrypt"
+            } else {
+                "ConsoleLogin"
+            };
+            format!(r#"{{"eventName":"{name}","requestID":"{}"}}"#, hex(len))
+        })
+        .collect();
+    let kept: Vec<&str> = records
+        .iter()
+        .filter(|r| !r.contains("Decrypt"))
+        .map(String::as_str)
+        .collect();
+    let expected = Verdict::Written(format!(r#"{{"Records":[{}]}}"#, kept.join(",")));
+    let input = gzip(format!(r#"{{"Records":[{}]}}"#, records.join(",")).as_bytes());
+
+    for gzip_level in 0..=9 {
+        let cfg = Processing {
+            gzip_level,
+            ..Processing::default()
+        };
+        let engine = drop_decrypt_engine();
+        let (buffered, buffer_bytes, buffer_metrics) = run_buffer(&input, &engine, &cfg);
+        let (streamed, stream_bytes, stream_metrics) = run_stream(&input, &engine, &cfg).await;
+
+        assert!(buffered == expected, "buffer payload at level {gzip_level}");
+        assert!(streamed == expected, "stream payload at level {gzip_level}");
+        assert_eq!(buffer_metrics.records_kept, kept.len() as u64);
+        assert_eq!(buffer_metrics.records_kept, stream_metrics.records_kept);
+        assert_eq!(buffer_metrics.records_in, stream_metrics.records_in);
+        if gzip_level != 1 {
+            assert!(
+                buffer_bytes == stream_bytes,
+                "compressed bytes differ at level {gzip_level}"
+            );
+        }
+    }
 }
