@@ -408,16 +408,17 @@ impl Pipeline {
         // One byte past the cap, so exceeding it is detectable. Saturating:
         // at `limit == u64::MAX` a wrapping `+ 1` would `take(0)`.
         let mut buf = Vec::new();
-        reader
+        if let Err(e) = reader
             .take(limit.saturating_add(1))
             .read_to_end(&mut buf)
             .await
-            .map_err(|e| {
-                CoreError::Store(StoreError::Backend(format!(
-                    "reading {bucket}/{key}: {}",
-                    error_chain(&e)
-                )))
-            })?;
+        {
+            self.metrics.add_bytes_in(buf.len() as u64);
+            return Err(CoreError::Store(StoreError::Backend(format!(
+                "reading {bucket}/{key}: {}",
+                error_chain(&e)
+            ))));
+        }
         if buf.len() as u64 > limit {
             // The stream retry bills its own bytes.
             if self.settings.behavior.on_object_too_large != OnObjectTooLarge::Stream {
@@ -1706,6 +1707,7 @@ rules:
         // Buffer mode, then stream mode.
         for size in [1_000, 9_000_000] {
             let body = gzip_bytes(&cloudtrail_body(&["ConsoleLogin", "Decrypt"]));
+            let sent = (body.len() / 2) as u64;
             let inner = InMemoryStore::new();
             inner.seed("src-bucket", "file.json.gz", body);
             let store = Arc::new(ResetOnceStore {
@@ -1729,8 +1731,8 @@ rules:
                 decoder,
                 store.clone(),
                 config,
-                metrics.clone(),
-                sink,
+                metrics,
+                sink.clone(),
             );
 
             let err = pipeline
@@ -1745,7 +1747,10 @@ rules:
                 !store.inner.contains("dest-bucket", "file.json.gz"),
                 "a transport failure must not put the unfiltered source at the destination"
             );
-            assert_eq!(metrics.snapshot_and_reset().objects_copied_unparsed, 0);
+            let snapshots = sink.snapshots();
+            assert_eq!(snapshots.len(), 1);
+            assert_eq!(snapshots[0].objects_copied_unparsed, 0);
+            assert_eq!(snapshots[0].bytes_in, sent, "size {size}");
         }
     }
 
