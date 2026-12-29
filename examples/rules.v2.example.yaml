@@ -310,12 +310,14 @@ rules:
   # indexable eventName or eventSource condition next to it, as here, so that
   # only the records this rule is about pay for it.
   # ---------------------------------------------------------------------------
-  - name: Events touching any sandbox-account resource
+  - name: Sandbox-account roles assumed by one role
     matches:
       - field: eventSource
         equals: sts.amazonaws.com
       - field: eventName
         equals: AssumeRole
+      - field: userIdentity.sessionContext.sessionIssuer.arn
+        equals: arn:aws:iam::123456789012:role/app
       - field: resources[*].accountId
         equals: "111122223333"
       - field: userIdentity.type
