@@ -28,6 +28,11 @@ const S3_MAX_MULTIPART_PART_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 /// is rejected at config load.
 const MAX_GZIP_LEVEL: u32 = 9;
 
+/// Whether `id` has the form of an AWS account id: 12 ASCII digits.
+pub fn is_account_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Upper bound on `processing.gzip_chunks`. Past this the per-member framing
 /// and ratio loss outgrow the parallelism.
 const MAX_GZIP_CHUNKS: usize = 16;
@@ -814,7 +819,7 @@ impl Document {
             ),
         ] {
             if let Some(id) = owner
-                && !(id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit()))
+                && !is_account_id(id)
             {
                 return Err(ConfigError::Parse(format!(
                     "{field} {id:?} is not a 12-digit AWS account id"

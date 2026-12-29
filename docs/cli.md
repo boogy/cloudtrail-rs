@@ -45,6 +45,14 @@ cloudtrail-rs validate examples/rules.example.yaml --max-unindexed 5
 echo $?   # 1
 ```
 
+### `--expected-bucket-owner <ACCOUNT_ID>`
+
+For `validate` and `test` with `s3://` rules: the 12-digit id of the account that must own the bucket. S3 rejects the read if another account owns it, and the command fails. Use the value of `rules.expected_bucket_owner`, so that CI checks the same rules the Lambda loads. With rules that are not on S3 the option is an error, because nothing would check it.
+
+```sh
+cloudtrail-rs validate s3://my-config-bucket/cloudtrail/rules.yaml --expected-bucket-owner 111122223333
+```
+
 ## `validate-settings [path]`
 
 `validate` covers the _rules_ document; this covers the _settings_ document. It runs the file through the exact same `Settings::from_parts` the four Lambda binaries run at cold start — including every [validation constraint](configuration.md#validation-constraints) — so a value that would otherwise panic mid-invocation is caught before it ships. Because the release profile sets `panic = "abort"`, such a value is not a bad object, it is a poison pill: the process dies on every invocation until the DLQ or the retention window absorbs the backlog.
@@ -90,7 +98,7 @@ Exit code is non-zero on any validation failure, with the offending key named in
 
 ## `test <rules> <sample.json.gz>`
 
-Evaluates every record in a decompressed CloudTrail sample against the compiled ruleset and reports KEEP/DROP (with the dropping rule's name) per record, plus a kept/dropped summary — useful for spotting a rule that never fires (a YAML-quoting bug, a typo'd `field_name`, etc.) before it ships. A record that cannot be parsed is kept, as in the Lambda, and marked `unparsable`.
+Evaluates every record in a decompressed CloudTrail sample against the compiled ruleset and reports KEEP/DROP (with the dropping rule's name) per record, plus a kept/dropped summary — useful for spotting a rule that never fires (a YAML-quoting bug, a typo'd `field_name`, etc.) before it ships. A record that cannot be parsed is kept, as in the Lambda, and marked `unparsable`. For `s3://` rules, [`--expected-bucket-owner`](#--expected-bucket-owner-account_id) checks who owns the bucket.
 
 ```sh
 cloudtrail-rs test examples/rules.example.yaml sample-cloudtrail-log.json.gz
@@ -141,7 +149,7 @@ Pass the deployment's settings document and a backfill selects and processes exa
 | `behavior.on_unrecognized_object`                  | `copy` (default) \| `skip` \| `error` for an object with no `Records` array.                                                                                                                                                                                                                                                          |
 | `behavior.on_parse_error`                          | `copy` (default) \| `error` for an object whose bytes will not parse at all — bad gzip, truncated, or not JSON. `copy` forwards it verbatim so nothing is lost to a parse failure.                                                                                                                                                    |
 | `behavior.on_object_too_large`                     | `stream` (default) \| `error` for an object whose body exceeds `processing.max_object_bytes`. `stream` re-runs it through stream mode, which has no size cap and filters it normally.                                                                                                                                                 |
-| `{source,destination,rules}.expected_bucket_owner` | Sent as `ExpectedBucketOwner` on S3 requests for `source`, `dest` and an `s3://` `--rules`. S3 rejects the request if another account owns the bucket. `validate` and `test` take no settings, so they do not send it.                                                                                                                |
+| `{source,destination,rules}.expected_bucket_owner` | Sent as `ExpectedBucketOwner` on S3 requests for `source`, `dest` and an `s3://` `--rules`. S3 rejects the request if another account owns the bucket. `validate` and `test` take no settings; pass them [`--expected-bucket-owner`](#--expected-bucket-owner-account_id).                                                                                                                |
 
 Ignored, because the command line already says it or there is no Lambda around it: the rest of `destination.*` (`dest` is the destination) and `rules.*` (`--rules` is), `sqs.*`, `processing.object_concurrency` (`filter` processes one object at a time), `behavior.on_config_error`, `behavior.partial_batch_failures`, `behavior.on_missing_object`, `observability.*`.
 
