@@ -140,6 +140,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **`cli filter s3://…` streams large objects directly**, as the Lambda does. The size from the bucket listing was ignored, so every object was first read into memory, and one over `max_object_bytes` was downloaded twice.
 - **Container images start.** `/bootstrap` was published without the executable bit, because workflow artifacts drop file modes. The release now also starts every image, on both architectures, before publishing.
 - **Buffer mode no longer accepts a top-level JSON array as an envelope.** `[[…]]` was filtered in buffer mode and unrecognized in stream mode; both now treat it as unrecognized.
 - **A v2 field path with a `]` but no `[` is refused when the rules load**, like other malformed subscripts. `resources0].ARN` was read as a key that no record has, so a rule with `absent: true` or `negate: true` on it dropped records it should keep.

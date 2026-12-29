@@ -2594,16 +2594,16 @@ fn settings_with(label: &str, extra: &str) -> PathBuf {
     )
 }
 
-/// An S3 endpoint that lists `keys`, serves `MIXED` for each and records the head of every PUT.
-fn s3_recording_puts(keys: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
+/// An S3 endpoint that lists `keys`, serves `MIXED` for each and records the head of every object request.
+fn s3_recording_requests(keys: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
     let contents: String = keys
         .iter()
         .map(|key| format!("<Contents><Key>{key}</Key><Size>90</Size></Contents>"))
         .collect();
     let list =
         format!("<ListBucketResult><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>");
-    let puts = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&puts);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&requests);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -2626,6 +2626,7 @@ fn s3_recording_puts(keys: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
             } else if head.contains("list-type=2") {
                 list.clone().into_bytes()
             } else {
+                recorded.lock().unwrap().push(head);
                 gzip_bytes(MIXED)
             };
             let reply = format!(
@@ -2635,11 +2636,24 @@ fn s3_recording_puts(keys: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
             let _ = conn.write_all(&[reply.as_bytes(), &body].concat());
         }
     });
-    (endpoint, puts)
+    (endpoint, requests)
+}
+
+fn with_method(requests: &Mutex<Vec<String>>, method: &str) -> Vec<String> {
+    let requests = requests.lock().unwrap();
+    let matching = requests.iter().filter(|head| head.starts_with(method));
+    matching.cloned().collect()
 }
 
 fn filter_s3(source: &str, dest: &str, rules: &Path, endpoint: &str) -> std::process::Output {
-    filter_command(Path::new(source), Path::new(dest), rules)
+    filter_s3_command(source, dest, rules, endpoint)
+        .output()
+        .unwrap()
+}
+
+fn filter_s3_command(source: &str, dest: &str, rules: &Path, endpoint: &str) -> Command {
+    let mut command = filter_command(Path::new(source), Path::new(dest), rules);
+    command
         .env("AWS_ENDPOINT_URL", endpoint)
         .env_remove("AWS_ENDPOINT_URL_S3")
         .env("AWS_ACCESS_KEY_ID", "test")
@@ -2648,20 +2662,45 @@ fn filter_s3(source: &str, dest: &str, rules: &Path, endpoint: &str) -> std::pro
         .env("AWS_CONFIG_FILE", "/dev/null")
         .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
         .env_remove("AWS_PROFILE")
-        .env_remove("AWS_SESSION_TOKEN")
-        .output()
-        .unwrap()
+        .env_remove("AWS_SESSION_TOKEN");
+    command
+}
+
+#[test]
+fn filter_downloads_a_large_s3_object_once() {
+    let rules = drop_decrypt_rules("s3-large-rules");
+    let settings = settings_with(
+        "s3-large-settings",
+        "processing:\n  stream_threshold_bytes: 20\n  max_object_bytes: 30\n",
+    );
+    let (endpoint, requests) = s3_recording_requests(&["logs/a.json.gz"]);
+    let output = filter_s3_command(
+        "s3://source-bucket/logs/",
+        "s3://dst/out/",
+        &rules,
+        &endpoint,
+    )
+    .arg("--settings")
+    .arg(&settings)
+    .output()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(with_method(&requests, "get ").len(), 1);
+    assert_eq!(with_method(&requests, "put ").len(), 1);
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_file(&settings).unwrap();
 }
 
 #[test]
 fn filter_s3_to_s3_writes_only_in_scope_objects_under_the_destination_prefix() {
     let rules = drop_decrypt_rules("s3-batch-rules");
-    let (endpoint, puts) = s3_recording_puts(&["logs/sub/a.json.gz", "logs/notes.txt"]);
+    let (endpoint, requests) = s3_recording_requests(&["logs/sub/a.json.gz", "logs/notes.txt"]);
     let output = filter_s3("s3://src/logs/", "s3://dst/out/", &rules, &endpoint);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
 
-    let puts = puts.lock().unwrap();
+    let puts = with_method(&requests, "put ");
     assert_eq!(puts.len(), 1, "{puts:?}");
     assert!(
         puts[0].starts_with("put /dst/out/sub/a.json.gz?")
@@ -2680,12 +2719,12 @@ fn filter_s3_to_s3_writes_only_in_scope_objects_under_the_destination_prefix() {
 #[test]
 fn filter_s3_refuses_to_write_over_its_source_objects() {
     let rules = drop_decrypt_rules("s3-overlap-rules");
-    let (endpoint, puts) = s3_recording_puts(&["logs/a.json.gz"]);
+    let (endpoint, requests) = s3_recording_requests(&["logs/a.json.gz"]);
     let output = filter_s3("s3://src/logs/", "s3://src/logs/", &rules, &endpoint);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("over a source object"), "{stderr}");
-    assert!(puts.lock().unwrap().is_empty());
+    assert!(with_method(&requests, "put ").is_empty());
     std::fs::remove_file(&rules).unwrap();
 }
 

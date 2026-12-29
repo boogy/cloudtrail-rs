@@ -196,11 +196,6 @@ fn is_uri_scheme(s: &str) -> bool {
 /// One source object queued for filtering: `fetch` is the store key that reads
 /// its bytes, `rel` mirrors it into the destination, and `size` is its
 /// compressed size when cheaply known, which picks buffer vs. stream in `auto`.
-///
-/// `size` is `None` for an S3 source — `list_keys` does not carry
-/// `ListObjectsV2` sizes — which means buffer mode, the same conservative choice
-/// `Pipeline::select_mode` makes. An object too large to buffer is retried
-/// through stream mode below, exactly as the pipeline retries it.
 struct SrcObject {
     fetch: String,
     /// False when `fetch` is a lossy copy of the real name, so it must not be opened.
@@ -667,11 +662,11 @@ async fn enumerate(
             let store = s3.as_ref().expect("s3 store built when a side is s3");
             let dir = dir_prefix(prefix);
             store
-                .list_keys(bucket, prefix)
+                .list_objects(bucket, prefix)
                 .await?
                 .into_iter()
-                .filter(|k| keys.allows(k))
-                .map(|k| {
+                .filter(|(k, _)| keys.allows(k))
+                .map(|(k, size)| {
                     let rel = k
                         .strip_prefix(dir.as_str())
                         .unwrap_or(k.as_str())
@@ -680,7 +675,7 @@ async fn enumerate(
                         fetch: k,
                         name_is_utf8: true,
                         rel,
-                        size: None,
+                        size,
                     }
                 })
                 .collect()

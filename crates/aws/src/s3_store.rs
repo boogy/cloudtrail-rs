@@ -99,14 +99,18 @@ impl S3ObjectStore {
         self.multipart_part_bytes
     }
 
-    /// Lists every object key under `prefix` in `bucket`, following
+    /// Lists every object key and size under `prefix` in `bucket`, following
     /// `ListObjectsV2` pagination to completion.
     ///
     /// Inherent rather than part of the `ObjectStore` port: only the CLI's
     /// batch mode enumerates a bucket, so `InMemoryStore` and every future
     /// adapter are spared a method they do not need.
-    pub async fn list_keys(&self, bucket: &str, prefix: &str) -> Result<Vec<String>, StoreError> {
-        let mut keys = Vec::new();
+    pub async fn list_objects(
+        &self,
+        bucket: &str,
+        prefix: &str,
+    ) -> Result<Vec<(String, Option<u64>)>, StoreError> {
+        let mut objects = Vec::new();
         let mut continuation: Option<String> = None;
         loop {
             let mut req = self
@@ -124,7 +128,8 @@ impl S3ObjectStore {
                 .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
             for obj in out.contents() {
                 if let Some(k) = obj.key() {
-                    keys.push(k.to_string());
+                    let size = obj.size().and_then(|n| u64::try_from(n).ok());
+                    objects.push((k.to_string(), size));
                 }
             }
             if out.is_truncated() != Some(true) {
@@ -137,7 +142,7 @@ impl S3ObjectStore {
             })?;
             continuation = Some(token.to_string());
         }
-        Ok(keys)
+        Ok(objects)
     }
 }
 
@@ -557,7 +562,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_keys_follows_pagination_across_pages() {
+    async fn list_objects_follows_pagination_across_pages() {
         use aws_sdk_s3::operation::list_objects_v2::ListObjectsV2Output;
         use aws_sdk_s3::types::Object;
 
@@ -569,7 +574,7 @@ mod tests {
             })
             .then_output(|| {
                 ListObjectsV2Output::builder()
-                    .contents(Object::builder().key("logs/a.json.gz").build())
+                    .contents(Object::builder().key("logs/a.json.gz").size(7).build())
                     .contents(Object::builder().key("logs/b.json.gz").build())
                     .is_truncated(true)
                     .next_continuation_token("tok-2")
@@ -579,23 +584,27 @@ mod tests {
             .match_requests(|r| r.continuation_token() == Some("tok-2"))
             .then_output(|| {
                 ListObjectsV2Output::builder()
-                    .contents(Object::builder().key("logs/c.json.gz").build())
+                    .contents(Object::builder().key("logs/c.json.gz").size(-1).build())
                     .is_truncated(false)
                     .build()
             });
         let client = mock_client!(aws_sdk_s3, RuleMode::Sequential, &[&page1, &page2]);
         let store = S3ObjectStore::from_client(client);
 
-        let keys = store.list_keys("b", "logs/").await.unwrap();
+        let objects = store.list_objects("b", "logs/").await.unwrap();
 
         assert_eq!(
-            keys,
-            vec!["logs/a.json.gz", "logs/b.json.gz", "logs/c.json.gz"]
+            objects,
+            [
+                ("logs/a.json.gz".to_string(), Some(7)),
+                ("logs/b.json.gz".to_string(), None),
+                ("logs/c.json.gz".to_string(), None),
+            ]
         );
     }
 
     #[tokio::test]
-    async fn list_keys_refuses_a_truncated_page_without_a_token() {
+    async fn list_objects_refuses_a_truncated_page_without_a_token() {
         use aws_sdk_s3::operation::list_objects_v2::ListObjectsV2Output;
         use aws_sdk_s3::types::Object;
 
@@ -607,7 +616,7 @@ mod tests {
         });
         let store = S3ObjectStore::from_client(mock_client!(aws_sdk_s3, [&page]));
 
-        let err = store.list_keys("b", "logs/").await.unwrap_err();
+        let err = store.list_objects("b", "logs/").await.unwrap_err();
 
         assert!(err.to_string().contains("incomplete"), "{err}");
     }
@@ -662,7 +671,7 @@ mod tests {
             .with_expected_owners(Some(SOURCE.into()), Some(DEST.into()))
             .with_multipart_part_bytes(4);
 
-        store.list_keys("b", "").await.unwrap();
+        store.list_objects("b", "").await.unwrap();
         store.get("b", "k").await.unwrap();
         store.get_stream("b", "k").await.map(drop).unwrap();
         store.put("b", "k", Bytes::new(), META).await.unwrap();
