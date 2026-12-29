@@ -1402,13 +1402,14 @@ async fn cmd_filter(
 
     let snap = f.metrics.snapshot_and_reset();
     if f.cfg.dry_run {
-        // The unrecognized count is the number of objects the real run would
-        // hand to `behavior.on_unrecognized_object`.
+        // Unrecognized and unparsable objects are the ones a real run does not filter.
         progress!(
             stdout,
-            "dry run: {} object(s) evaluated ({} unrecognized, {} failed), nothing written",
+            "dry run: {} object(s) evaluated ({} unrecognized, {} unparsable, {} failed), \
+             nothing written",
             objects.len(),
             snap.unrecognized_objects,
+            snap.objects_copied_unparsed,
             failures.len()
         );
     } else {

@@ -1629,7 +1629,7 @@ fn filter_dry_run_reports_unrecognized_objects() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("2 object(s) evaluated (1 unrecognized, 0 failed)"),
+        stdout.contains("2 object(s) evaluated (1 unrecognized, 0 unparsable, 0 failed)"),
         "a dry run must report the objects the real run would treat as \
          unrecognized, got stdout: {stdout}"
     );
@@ -2735,6 +2735,11 @@ fn filter_dry_run_accepts_an_overlapping_destination_and_an_unparsable_object() 
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{mode}: {stderr}");
         assert!(stderr.contains("bad.json.gz did not parse"), "{stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("2 object(s) evaluated (0 unrecognized, 1 unparsable, 0 failed)"),
+            "{mode}: {stdout}"
+        );
         assert_eq!(
             std::fs::read(dir.join("a.json.gz")).unwrap(),
             gzip_bytes(MIXED)
