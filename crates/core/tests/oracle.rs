@@ -274,8 +274,7 @@ fn has_a_scope_the_caller_cannot_choose(rule: &Rule) -> bool {
             "userIdentity.invokedBy"
             | "sourceIPAddress"
             | "userIdentity.accountId"
-            | "requestParameters.repositoryName"
-            | "resources[*].accountId" => "",
+            | "requestParameters.repositoryName" => "",
             _ => return false,
         };
         match &m.op {
@@ -401,7 +400,7 @@ fn v2_example_keeps_security_evidence() {
         ),
         ("S3 writes to the known noisy bucket", artifact.clone()),
         (
-            "Events touching any sandbox-account resource",
+            "Sandbox-account roles assumed by one role",
             with(
                 call(sts, "AssumeRole", "app"),
                 "/resources",
@@ -519,6 +518,14 @@ fn v2_example_keeps_security_evidence() {
         (
             "Config rule change",
             with(config, "/eventName", json!("PutConfigRule")),
+        ),
+        (
+            "assume-role into the sandbox by another role",
+            with(
+                call(sts, "AssumeRole", "admin"),
+                "/resources",
+                json!([{"accountId": "111122223333"}]),
+            ),
         ),
         (
             "web identity for another sandbox role",
