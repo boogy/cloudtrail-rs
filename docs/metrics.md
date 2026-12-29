@@ -113,6 +113,8 @@ The two byte-for-byte copy paths — the `on_config_error: open` passthrough and
 
 Also alarm on the AWS-provided Lambda metrics: `Errors`, `Throttles`, `Duration` approaching the configured timeout, and — for SQS — `ApproximateAgeOfOldestMessage` and the DLQ's `ApproximateNumberOfMessagesVisible`.
 
+For S3, SNS and EventBridge triggers, also alarm on `DestinationDeliveryFailures` (on-failure destination) or `DeadLetterErrors` (DLQ) above 0: Lambda could not save the failed event.
+
 ## Silent-failure states these counters close
 
 Each of these was, at some point, a state in which the pipeline discarded data while every metric read as a healthy idle function:

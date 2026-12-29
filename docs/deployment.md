@@ -183,6 +183,14 @@ Without `kms:Decrypt` on the queue's key, Lambda cannot read the messages: the f
 
 An SSE-KMS queue or SNS topic needs a customer managed key whose key policy lets the sender use `kms:GenerateDataKey` and `kms:Decrypt`: `s3.amazonaws.com` for S3 notifications, `sns.amazonaws.com` for SNS to SQS. The AWS managed keys `aws/sqs` and `aws/sns` cannot grant this.
 
+**Limit who can trigger the function.** In the resource policy of the queue, topic or function, restrict the AWS service principal:
+
+- `s3.amazonaws.com`: `aws:SourceArn` = the source bucket ARN and `aws:SourceAccount` = the account that owns the bucket. A bucket ARN carries no account ID, so use both.
+- `sns.amazonaws.com`: `aws:SourceArn` = the topic ARN.
+- `events.amazonaws.com`: `aws:SourceArn` = the rule ARN. Do not add `aws:SourceAccount` to the function's policy: it [stops EventBridge from invoking the function](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html).
+
+`source.allowed_buckets` refuses other buckets, but cannot detect a forged message that names an allowed one.
+
 `file://` needs no IAM grant — it is a local path, used by the CLI and tests, never by a deployed Lambda.
 
 **SQS-triggered binary only** — the event source mapping polls the queue under the execution role, so the role also needs:
@@ -195,9 +203,21 @@ An SSE-KMS queue or SNS topic needs a customer managed key whose key policy lets
 }
 ```
 
+**On-failure destination or DLQ (`lambda-s3`, `lambda-sns`, `lambda-eventbridge`)** — the role also needs, on the target:
+
+| Target                       | Actions                                                       |
+| ---------------------------- | ------------------------------------------------------------- |
+| SQS standard queue           | `sqs:SendMessage`                                             |
+| SNS standard topic           | `sns:Publish`                                                 |
+| S3 bucket (destination only) | `s3:PutObject` on the objects, `s3:ListBucket` on the bucket |
+
+If the target uses a customer managed key, also allow `kms:GenerateDataKey` and `kms:Decrypt` on that key. Lambda can accept the configuration without them and then fail to deliver.
+
 Standard Lambda basic-execution logging (`logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`) is also required for EMF metrics to reach CloudWatch, as with any Lambda function.
 
 The CLI's `filter`/`validate` S3 and SSM paths need the same actions above (an `s3://` batch `source` always needs `s3:ListBucket`), scoped to whatever bucket/prefix or parameter you point it at, under whatever credentials are active in your environment.
+
+**Network:** the Lambdas and the CLI ignore `HTTP_PROXY` and `HTTPS_PROXY`. They need a direct route to S3 and, for `ssm://` rules, to SSM: in a VPC, use VPC endpoints or a NAT gateway.
 
 ## Protect the rules and the function configuration
 
@@ -274,7 +294,7 @@ That residual risk concentrates in the three **asynchronously invoked** topologi
 
 If you run `lambda-s3`, `lambda-sns` or `lambda-eventbridge`:
 
-1. Configure an **on-failure destination** (or DLQ) on the function's async invocation config. This is the piece that makes a repeated failure recoverable instead of silent — it matters for every hard failure, not just oversized objects.
+1. Configure an **on-failure destination** (or DLQ) on the function's async invocation config. This is the piece that makes a repeated failure recoverable instead of silent — it matters for every hard failure, not just oversized objects. Grant the role [access to the target](#required-iam-actions), and alarm on `DestinationDeliveryFailures` (or `DeadLetterErrors` for a DLQ): when that delivery fails, the event is lost.
 2. Size the **timeout** against your largest expected object, not your median one, and alarm on Lambda `Duration` approaching it. Add 16 seconds: when the rules endpoint hangs, a rules refresh can take that long before the cached rules are used. Lambda's default of 3 seconds is too short.
 
    When S3 stops answering, one attempt gives up after 30 seconds for a download, or 30 seconds plus 1 second per 64 KiB sent, rounded up to a power of two, for an upload (158 seconds for an 8 MiB part, 300 at most). Completing a multipart upload can take 300 seconds. Each request is tried up to three times. A function timeout shorter than one attempt means a stalled request is never retried within the invocation, and the event is redelivered instead.

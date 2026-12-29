@@ -176,6 +176,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - IAM policies: removed actions that do not exist, added `s3:ListBucket` (without it `on_missing_object: skip` never applies) and the KMS grants.
 - Container deployment: Lambda needs a single-architecture image in ECR, not the multi-arch GHCR one.
 - `lambda-sns` and `lambda-eventbridge` need an on-failure destination too; only SQS keeps a failed event.
+- The permissions an on-failure destination or DLQ needs, and the alarms that show when Lambda could not save a failed event (`DestinationDeliveryFailures`, `DeadLetterErrors`).
+- How to restrict who can trigger the function with `aws:SourceArn` and `aws:SourceAccount`, and where `aws:SourceAccount` breaks EventBridge.
+- `HTTP_PROXY` and `HTTPS_PROXY` are ignored; the functions and the CLI need a direct route to S3 and SSM.
 - Recommended an `AbortIncompleteMultipartUpload` lifecycle rule on the destination bucket.
 - Images are signed but not attested; only release archives are. The README said otherwise.
 - `SETTINGS_URI` supports only `file://`; `s3://` and `ssm://` never worked.
