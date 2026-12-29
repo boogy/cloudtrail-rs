@@ -180,13 +180,13 @@ One 4.5 MB / 4,000-record object, `rust_backend` (miniz_oxide) at level 6, `--re
 
 The rows were measured independently and deliberately carry no percentage column: they do not sum to the e2e figure, because the compress row compresses the whole body while the pipeline compresses only the survivors. Read them as relative stage costs, not as a decomposition of the 17.36 ms.
 
-Peak memory in buffer mode is about two object-sized buffers — the decompressed object stays resident for the whole of `buffer_run` (survivors borrow from it), plus the one assembled body. At the `max_object_bytes` default that is ≈256 MB.
+Peak memory in buffer mode is the compressed object, the decompressed body and the compressed output: survivors are compressed as they are found. In `mode: auto` that is about 1.2 times the decompressed body, so about 150 MiB for one at the `max_object_bytes` default. `gzip_chunks` above 1 needs the whole filtered body before it can split it, which makes it about twice the body.
 
 These figures come from a 4,000-record object with realistic entropy that is **not checked into the repo**, so unlike the [README's per-record benchmarks](../README.md#performance) they are not reproducible with a repo command. Treat them as one machine's stage profile, not as a specification.
 
 ### Parity is an invariant, not a coincidence
 
-The mode an object takes is decided by its **size**, which has nothing to do with its contents. So the two modes must agree on everything that is not memory usage — the same bytes in must produce the same survivors, the same compressed output, the same failure classification, and the same counters — or an object silently changes meaning at `stream_threshold_bytes`.
+The mode an object takes is decided by its **size**, which has nothing to do with its contents. So the two modes must agree on everything that is not memory usage — the same bytes in must produce the same survivors, the same compressed output (at `gzip_level: 1` or with `gzip_chunks` above 1, the same decompressed output), the same failure classification, and the same counters — or an object silently changes meaning at `stream_threshold_bytes`.
 
 `crates/core/tests/mode_parity.rs` runs every case through both modes and asserts exactly that, including both reconciliation identities from [Metrics](metrics.md). Three consequences worth knowing when changing either module:
 

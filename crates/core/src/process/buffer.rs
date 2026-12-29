@@ -4,7 +4,7 @@
 //! Zero re-serialization: each `Records` element is read as a `RawText`, so a
 //! surviving record's original byte slice is what gets written out.
 
-use std::io::{Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 
 use bytes::Bytes;
 use flate2::Compression;
@@ -33,12 +33,53 @@ pub enum Outcome {
     Unrecognized,
 }
 
-/// Filters each `Records` element as it is parsed and appends survivors to `body`
-/// byte-for-byte: nothing is held per record, so memory follows the body size.
+/// Filters each `Records` element as it is parsed and writes survivors to `output`
+/// byte-for-byte: nothing is held per record.
 struct RecordFilter<'e> {
     engine: &'e Engine,
     tally: RecordTally,
-    body: Vec<u8>,
+    output: Output,
+    written: io::Result<()>,
+}
+
+/// One encoder call per record costs about 10% of `buffer_run`.
+const ENCODER_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Where survivors go: straight into the only gzip member, or into the whole
+/// body, which must be complete before it can be split into several.
+enum Output {
+    Member(BufWriter<GzEncoder<Vec<u8>>>),
+    Body(Vec<u8>),
+}
+
+impl Output {
+    fn new(cfg: &Processing, decompressed_len: usize) -> Self {
+        if cfg.gzip_chunks > 1 {
+            let envelope = ENVELOPE_OPEN.len() + ENVELOPE_CLOSE.len();
+            Self::Body(Vec::with_capacity(decompressed_len + envelope))
+        } else {
+            let encoder = GzEncoder::new(Vec::new(), Compression::new(cfg.gzip_level));
+            Self::Member(BufWriter::with_capacity(ENCODER_BUFFER_BYTES, encoder))
+        }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Member(buffered) => buffered.write_all(bytes),
+            Self::Body(body) => body.write_all(bytes),
+        }
+    }
+
+    fn finish(self, cfg: &Processing) -> Result<Vec<u8>, CoreError> {
+        match self {
+            Self::Member(buffered) => buffered
+                .into_inner()
+                .map_err(io::IntoInnerError::into_error)
+                .and_then(GzEncoder::finish)
+                .map_err(|e| CoreError::Internal(e.to_string())),
+            Self::Body(body) => gzip_compress_chunked(&body, cfg.gzip_level, cfg.gzip_chunks),
+        }
+    }
 }
 
 impl RecordFilter<'_> {
@@ -54,13 +95,18 @@ impl RecordFilter<'_> {
             // fails full decode.
             Err(_) => self.tally.parse_error(),
         }
-        self.tally.keep();
-        self.body.extend_from_slice(if self.body.is_empty() {
+        let lead = if self.tally.kept_count() == 0 {
             ENVELOPE_OPEN
         } else {
             b","
-        });
-        self.body.extend_from_slice(text.as_bytes());
+        };
+        self.tally.keep();
+        if self.written.is_ok() {
+            self.written = self
+                .output
+                .write_all(lead)
+                .and_then(|()| self.output.write_all(text.as_bytes()));
+        }
     }
 }
 
@@ -339,7 +385,7 @@ impl<'de> de::DeserializeSeed<'de> for RecordsShape {
 }
 
 /// Buffer-mode entry point: `MultiGzDecoder` → each `RawText` → evaluate →
-/// append surviving raw slices → gzip out as `Outcome::Written(Some(bytes))`.
+/// write surviving raw slices → gzip out as `Outcome::Written(Some(bytes))`.
 /// `max_object_bytes` bounds the decompressed size; exceeding it is an `Err`.
 ///
 /// Publishes **no** metrics: the per-record counters come back in the
@@ -355,7 +401,8 @@ pub fn buffer_run(
     let mut filter = RecordFilter {
         engine,
         tally: RecordTally::default(),
-        body: Vec::with_capacity(decompressed.len() + ENVELOPE_OPEN.len() + ENVELOPE_CLOSE.len()),
+        output: Output::new(cfg, decompressed.len()),
+        written: Ok(()),
     };
     if for_each_record(&decompressed, |raw| filter.filter(raw)).is_err() {
         // Not the envelope: `Unrecognized` if stream mode would accept the
@@ -369,14 +416,19 @@ pub fn buffer_run(
     drop(decompressed);
 
     let RecordFilter {
-        tally, mut body, ..
+        tally,
+        mut output,
+        written,
+        ..
     } = filter;
-    if body.is_empty() {
+    if tally.kept_count() == 0 {
         // `kept` is 0, so `commit` derives `RecordsDropped == RecordsIn`.
         return Ok((Outcome::NothingKept, tally));
     }
-    body.extend_from_slice(ENVELOPE_CLOSE);
-    let gzipped = gzip_compress_chunked(&body, cfg.gzip_level, cfg.gzip_chunks)?;
+    written
+        .and_then(|()| output.write_all(ENVELOPE_CLOSE))
+        .map_err(|e| CoreError::Internal(e.to_string()))?;
+    let gzipped = output.finish(cfg)?;
     Ok((Outcome::Written(Some(Bytes::from(gzipped))), tally))
 }
 

@@ -1527,15 +1527,20 @@ rules:
     }
 
     #[test]
-    fn gzencoder_write_granularity_does_not_change_output_bytes() {
+    fn gzencoder_write_granularity_does_not_change_output_bytes_except_at_level_1() {
         use flate2::Compression;
         use flate2::write::GzEncoder;
         use std::io::Write;
 
-        let mut body: Vec<u8> = Vec::new();
-        for i in 0..8192u32 {
-            body.extend_from_slice(format!("{{\"n\":{i}}},").as_bytes());
-        }
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let body: Vec<u8> = (0..200_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                b"0123456789abcdef"[(state % 16) as usize]
+            })
+            .collect();
 
         for level in 0..=9u32 {
             let mut one = GzEncoder::new(Vec::new(), Compression::new(level));
@@ -1549,8 +1554,10 @@ rules:
             let many = many.finish().expect("finish");
 
             assert_eq!(
-                one, many,
-                "write granularity changed output at level {level}"
+                one == many,
+                level != 1,
+                "write granularity and output bytes at level {level}: update the \
+                 parity exceptions in crates/core/CLAUDE.md"
             );
         }
     }

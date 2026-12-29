@@ -133,6 +133,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Buffer mode needs about 40% less memory.** Survivors are compressed as they are found, not collected into a second copy of the body first. A 90 MiB body now peaks at about 108 MiB instead of 185, for 1–2% more CPU time. `gzip_chunks` above 1 is unchanged. At `gzip_level: 1` the compressed bytes can differ from the previous version; the decompressed content is the same.
 - **Stream mode is about 4.6x faster** (117 MB, 100,000 records: 2.26 s to 0.49 s). The JSON parser read the decompressed body one byte at a time.
 - **SDK timeouts.** S3 data clients: 5 s connect, 30 s read (300 s for uploads, whose read timeout also covers sending the body). Config clients (S3/SSM rules): 3 s per attempt, 8 s across retries. A stalled connection now fails the attempt instead of consuming the Lambda deadline. The 8 s cap covers the whole S3 rules download, body included.
 - **A failed rules refresh backs off.** While a ruleset is cached, `ConfigStore` retries an expired-but-failing source after `min(ttl, 10 s)` instead of on every call, and logs each failure. With nothing cached, every invocation retries.
@@ -168,6 +169,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Documentation
 
+- **Memory per `object_concurrency` slot is stated correctly.** The settings table gave half of what a slot could take, and `max_object_bytes` was described as the memory limit; it caps each buffer, not the total.
 - `cli filter --settings` also needs `source.allowed_buckets`; the CLI guide left it out.
 - `destination.key_prefix` must not be the start of the source keys when both use one bucket; the self-trigger guard fails those objects.
 - Removed the example rule "Security Hub Findings Collection". It never dropped anything: the role it names has no permission for those calls.
