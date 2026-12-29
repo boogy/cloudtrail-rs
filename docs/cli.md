@@ -34,6 +34,8 @@ cloudtrail-rs validate examples/rules.example.yaml
 echo $?   # 0
 ```
 
+A local file over 4 MiB prints a warning, because Lambda refuses to load rules that large from `s3://`.
+
 `--max-unindexed <PERCENT>` (0–100) is an opt-in CI gate: if more than `PERCENT` percent of rules land in the `always` bucket, `validate` exits 1 instead of 0. Omit it and behaviour is unchanged — the warnings still print, the exit code is still 0. Useful in CI to catch a ruleset that has silently lost its index (e.g. a regex edit that broke the anchored-literal shape the index extracts).
 
 ```sh

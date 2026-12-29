@@ -22,6 +22,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A stalled upload is retried sooner.** Every upload attempt waited 300 seconds for S3 to answer, even for a file of a few KB, so a function with a shorter timeout was killed before the first retry and the whole SQS batch was redelivered. The limit is now 30 seconds plus 1 second per 64 KiB sent, rounded up to a power of two so that uploads of different sizes share connections, at most 300. An upload slower than about 64 KiB/s can now time out.
 - **A failed read from S3 logs its cause.** The log said only "streaming error".
 - **BREAKING: settings validation rejects a `destination.key_prefix` that is blank or starts or ends with whitespace.** Every log was written under a key its readers do not look at, without an error. The Lambda startup line now shows the destination bucket and prefix.
+- **`test` escapes control characters in rule names.** A name in an untrusted ruleset could send escape sequences to the terminal or forge KEEP and DROP lines.
+- **`validate` warns when a local rules file is over 4 MiB.** Lambda refuses to load one that large from `s3://`, which showed only after the upload.
+- **Re-running a failed Homebrew job of an older release no longer moves the cask back.** The job used the "latest" answer of the first run; it now checks again.
+- **Docs:** the alerts for changes to the rules, function and destination use the event names CloudTrail records, and name the ones that were missing. Writes to an `s3://` rules object are recorded only with S3 data events on.
+- **Docs:** the "function not triggered" alarm must treat missing data as breaching. With the CloudWatch default it never fires.
+- **Docs:** how to verify the signature and checksum of a Lambda zip before deploying it.
 - **`cli filter` refuses a source or destination with an unsupported URI scheme** (`S3://`, `s3a://`, `file://`). It took the destination as a local path, wrote the output to a folder named `S3:`, and reported success.
 - **`cli filter` refuses a source or destination that starts with `s3:/` and one slash.** It wrote the output to a local folder named `s3:` and reported success.
 - **The Rust compiler is pinned** in `rust-toolchain.toml`, which CI and the release now use. They took the newest stable on the day, so a tag could not be rebuilt with the same compiler and a new release broke unrelated pull requests. Dependabot proposes updates.
