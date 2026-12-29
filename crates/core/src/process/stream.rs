@@ -50,7 +50,7 @@ const OUTPUT_CHANNEL_CAPACITY: usize = 4;
 /// Drain the gzip encoder's sink into the output channel once it holds at
 /// least this many bytes — the knob that bounds output-side peak memory.
 const OUTPUT_FLUSH_THRESHOLD: usize = 64 * 1024;
-/// Largest record or key stream mode holds in memory.
+/// Largest record or key stream mode holds in memory, whitespace around it included.
 const MAX_VALUE_BYTES: u64 = 8 * 1024 * 1024;
 /// `serde_json` keeps one byte per open bracket of a value it skips.
 const MAX_SKIPPED_BRACKETS: u64 = 64 * 1024 * 1024;
@@ -469,7 +469,8 @@ fn extract_records(reader: ChannelSyncRead, tx: mpsc::Sender<StreamMsg>) {
             Some(msg) => FinishKind::Error(ParseFailure::Transport(msg.clone())),
             None if budget.exceeded.get() => FinishKind::Error(ParseFailure::Json(format!(
                 "a single value is too large for stream mode (limit: {MAX_VALUE_BYTES} bytes \
-                 for a record or key, {MAX_SKIPPED_BRACKETS} brackets for other values)"
+                 for a record or key and the whitespace around it, {MAX_SKIPPED_BRACKETS} \
+                 brackets for other values)"
             ))),
             None if e.is_io() => FinishKind::Error(ParseFailure::Gzip(e.to_string())),
             None => FinishKind::Error(ParseFailure::Json(e.to_string())),
@@ -1217,13 +1218,26 @@ rules:
 
     #[tokio::test]
     async fn a_value_held_in_memory_is_limited_wherever_it_appears() {
-        let huge = "x".repeat(MAX_VALUE_BYTES as usize + 2 * DECODED_BUFFER_BYTES);
+        for fill in ["x", " "] {
+            let huge = fill.repeat(MAX_VALUE_BYTES as usize + 2 * DECODED_BUFFER_BYTES);
+            for body in [
+                format!(r#"{{"Records":[{{"eventName":"A"}},{{"k":"{huge}"}}]}}"#),
+                format!(r#"{{"{huge}":1,"Records":[]}}"#),
+                format!(r#"{{"Records":"{huge}"}}"#),
+                format!(r#"{{"Records":{{"{huge}":1}}}}"#),
+                format!(r#""{huge}""#),
+            ] {
+                assert_too_large(body.as_bytes()).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn whitespace_around_a_record_counts_towards_its_limit() {
+        let padding = " ".repeat(MAX_VALUE_BYTES as usize + 2 * DECODED_BUFFER_BYTES);
         for body in [
-            format!(r#"{{"Records":[{{"eventName":"A"}},{{"k":"{huge}"}}]}}"#),
-            format!(r#"{{"{huge}":1,"Records":[]}}"#),
-            format!(r#"{{"Records":"{huge}"}}"#),
-            format!(r#"{{"Records":{{"{huge}":1}}}}"#),
-            format!(r#""{huge}""#),
+            format!(r#"{{"Records":[{{"eventName":"A"}},{padding}{{"eventName":"B"}}]}}"#),
+            format!(r#"{{"Records":[{{"eventName":"A"}}{padding}]}}"#),
         ] {
             assert_too_large(body.as_bytes()).await;
         }
