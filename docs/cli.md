@@ -71,12 +71,16 @@ cloudtrail-rs validate-settings examples/settings.example.yaml
 #   destination.key_prefix:            ""
 #   destination.include_source_bucket: false
 #   rules.uri:                         s3://YOUR-CONFIG-BUCKET/cloudtrail/rules.yaml
+#   rules.ttl_seconds:                 300
 #   source.allowed_buckets:            YOUR-CLOUDTRAIL-BUCKET
 #   source.include_key_regex:          \.json\.gz$
 #   source.exclude_key_regex:          (/CloudTrail-Digest/|/CloudTrail-Insight/|/$)
 #   source.expected_bucket_owner:      not checked
 #   destination.expected_bucket_owner: not checked
 #   rules.expected_bucket_owner:       not checked
+#   observability.metrics:             Emf
+#   observability.namespace:           cloudtrail-rs
+#   observability.log_level:           info
 echo $?   # 0
 ```
 

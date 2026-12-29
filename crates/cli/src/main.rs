@@ -1539,6 +1539,10 @@ async fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         settings.rules.uri
     );
     report!(
+        "  rules.ttl_seconds:                 {}",
+        settings.rules.ttl_seconds
+    );
+    report!(
         "  source.allowed_buckets:            {}",
         settings.source.allowed_buckets.join(", ")
     );
@@ -1571,6 +1575,18 @@ async fn cmd_validate_settings(path: Option<&Path>) -> anyhow::Result<()> {
         (None, None) => "not checked".to_string(),
     };
     report!("  rules.expected_bucket_owner:       {rules_owner}");
+    report!(
+        "  observability.metrics:             {:?}",
+        settings.observability.metrics
+    );
+    report!(
+        "  observability.namespace:           {}",
+        settings.observability.namespace
+    );
+    report!(
+        "  observability.log_level:           {}",
+        settings.observability.log_level
+    );
 
     Ok(())
 }
