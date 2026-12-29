@@ -161,6 +161,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Documentation
 
 - `cli filter --settings` also needs `source.allowed_buckets`; the CLI guide left it out.
+- `destination.key_prefix` must not be the start of the source keys when both use one bucket; the self-trigger guard fails those objects.
 - Removed the example rule "Security Hub Findings Collection". It never dropped anything: the role it names has no permission for those calls.
 - IAM policies: removed actions that do not exist, added `s3:ListBucket` (without it `on_missing_object: skip` never applies) and the KMS grants.
 - Container deployment: Lambda needs a single-architecture image in ECR, not the multi-arch GHCR one.
