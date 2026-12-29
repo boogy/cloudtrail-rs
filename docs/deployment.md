@@ -104,6 +104,16 @@ Images up to and including 0.6.3 cannot start: `/bootstrap` lacks the executable
 
 Create the function with `--package-type Image`, the matching `--architectures`, and `--code ImageUri=` set to the ECR repository `@<digest>`. Set the `CT_*` env vars (at minimum `CT_DEST_BUCKET`, `CT_RULES_URI` and `CT_SOURCE_BUCKETS`) on the function; the allowlist refuses events naming any other bucket. In production also set the three `CT_*_EXPECTED_BUCKET_OWNER` variables: `ExpectedBucketOwner` makes S3 reject a request to a bucket another account owns (bucket-name squatting, a deleted-and-recreated bucket). Zip deploys use the `bootstrap` zip artifact from the GitHub Release instead.
 
+Before deploying a zip, download it with `checksums.txt` and `checksums.txt.cosign.bundle` from the same release and run both checks. The first proves who made the checksums, the second that the zip matches them:
+
+```sh
+cosign verify-blob --bundle checksums.txt.cosign.bundle \
+  --certificate-identity https://github.com/boogy/cloudtrail-rs/.github/workflows/release.yml@refs/tags/v1.2.3 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+shasum -a 256 --ignore-missing -c checksums.txt   # must print "OK" for your zip
+```
+
 ## Required IAM actions
 
 Every binary needs these three, regardless of topology. The source, destination and `s3://` rules buckets must be in the function's region: requests to another region fail. A dry run does not show this for the destination bucket, because it writes nothing.
@@ -193,17 +203,17 @@ The CLI's `filter`/`validate` S3 and SSM paths need the same actions above (an `
 
 Whoever can change the rules can suppress audit records, within one config TTL. Whoever can change the function or its trigger can stop delivery, and a function that is never invoked logs no error and emits no metric. Treat these as security controls, restrict them to your deployment role, and alert on their use:
 
-- **Rules source:** `ssm:PutParameter` / `ssm:DeleteParameter` on the rules parameter, or `s3:PutObject` / `s3:DeleteObject` on the rules object. Enable versioning on that bucket.
-- **Function:** `lambda:UpdateFunctionConfiguration` and `lambda:UpdateFunctionCode`. The environment can repoint `CT_RULES_URI` or `CT_DEST_BUCKET`, or set `CT_DRY_RUN=true`, which stops all delivery. Also `lambda:DeleteFunction`, `lambda:PutFunctionConcurrency` (0 stops every invocation), `lambda:RemovePermission`, `lambda:PutFunctionEventInvokeConfig` and, if you use an alias, `lambda:UpdateAlias`.
+- **Rules source:** `ssm:PutParameter` / `ssm:DeleteParameter` / `ssm:DeleteParameters` on the rules parameter, or `s3:PutObject` / `s3:DeleteObject` on the rules object. Enable versioning on that bucket. CloudTrail does not record object writes by default: turn on S3 data events for the rules object and alert on `PutObject`, `CopyObject`, `CompleteMultipartUpload`, `DeleteObject` and `DeleteObjects`.
+- **Function:** `lambda:UpdateFunctionConfiguration` and `lambda:UpdateFunctionCode`. The environment can repoint `CT_RULES_URI` or `CT_DEST_BUCKET`, or set `CT_DRY_RUN=true`, which stops all delivery. CloudTrail omits the environment from the event, so alert on every such call. Also `lambda:DeleteFunction`, `lambda:PutFunctionConcurrency` (0 stops every invocation), `lambda:RemovePermission`, `lambda:PutFunctionEventInvokeConfig`, `lambda:UpdateFunctionEventInvokeConfig` and, if you use an alias, `lambda:UpdateAlias`.
 - **Trigger:**
   - Every topology: `s3:PutBucketNotification` on the source bucket. It holds the SNS, SQS, Lambda and EventBridge delivery settings, so replacing it stops any of them.
   - SQS: `lambda:UpdateEventSourceMapping` (can disable the mapping or remove `ReportBatchItemFailures`), `lambda:DeleteEventSourceMapping`, `sqs:PurgeQueue`, `sqs:DeleteQueue`, `sqs:SetQueueAttributes`.
   - SNS (also when it feeds SQS): `sns:Unsubscribe`, `sns:SetSubscriptionAttributes`, `sns:DeleteTopic`, `sns:SetTopicAttributes`.
   - EventBridge: `events:DisableRule`, `events:DeleteRule`, `events:PutRule`, `events:RemoveTargets`.
 - **Execution role and keys:** changes to the role's policies, and `kms:DisableKey` / `kms:ScheduleKeyDeletion` on any key the function needs.
-- **Destination bucket:** `s3:PutBucketPolicy`, `s3:PutLifecycleConfiguration`, `s3:DeleteBucket`.
+- **Destination bucket:** `s3:PutBucketPolicy`, `s3:PutLifecycleConfiguration` (CloudTrail records it as `PutBucketLifecycle` or `DeleteBucketLifecycle`), `s3:DeleteBucket`.
 
-CloudTrail can record a Lambda call with a version suffix (`UpdateFunctionConfiguration20150331v2`), so match these names by prefix in alerts. Also alarm when no object has been processed for longer than your normal quiet period: it catches a stopped trigger whatever the cause.
+CloudTrail can record a Lambda call with a version suffix (`UpdateFunctionConfiguration20150331v2`), so match these names by prefix in alerts. Also alarm when no object has been processed for longer than your normal quiet period: it catches a stopped trigger whatever the cause. Set that alarm to treat missing data as breaching: a function that is not invoked publishes no data, and by default the alarm never fires.
 
 The function's own role needs only the read actions above for its rules. Alert from the unfiltered trail, not from this tool's output, so that no rule can hide the change.
 

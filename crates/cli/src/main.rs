@@ -20,7 +20,8 @@ use aws_config::BehaviorVersion;
 use bytes::Bytes;
 use clap::{Parser, Subcommand};
 use cloudtrail_rs_aws::{
-    S3ConfigSource, S3ObjectStore, SsmConfigSource, load_aws_config, with_resolved_credentials,
+    MAX_RULES_BYTES, S3ConfigSource, S3ObjectStore, SsmConfigSource, load_aws_config,
+    with_resolved_credentials,
 };
 use cloudtrail_rs_core::config::{
     Behavior, ConfigUri, KeyFilter, OnObjectTooLarge, OnParseError, OnUnrecognizedObject,
@@ -470,8 +471,11 @@ async fn load_engine(
     uri: &str,
     expected_owner: Option<String>,
 ) -> anyhow::Result<(Engine, RuleSet)> {
-    let bytes = load_rules_bytes(uri, expected_owner).await?;
-    let rule_set = RuleSet::parse(&bytes)?;
+    build_engine(&load_rules_bytes(uri, expected_owner).await?)
+}
+
+fn build_engine(bytes: &[u8]) -> anyhow::Result<(Engine, RuleSet)> {
+    let rule_set = RuleSet::parse(bytes)?;
     let engine = Engine::new(rule_set.clone())?;
     Ok((engine, rule_set))
 }
@@ -493,7 +497,15 @@ fn explain_always_rule(rule_set: &RuleSet, rule_idx: usize) -> String {
 }
 
 async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()> {
-    let (engine, rule_set) = load_engine(uri, None).await?;
+    let bytes = load_rules_bytes(uri, None).await?;
+    let (engine, rule_set) = build_engine(&bytes)?;
+    if bytes.len() > MAX_RULES_BYTES {
+        progress!(
+            stderr,
+            "warning: the rules are {} bytes: a Lambda refuses to load over {MAX_RULES_BYTES} from s3://",
+            bytes.len()
+        );
+    }
 
     let rule_count = rule_set.rules.len();
     let pattern_count: usize = rule_set.rules.iter().map(|r| r.matches.len()).sum();
@@ -564,7 +576,7 @@ async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
                 report!(
                     "DROP  record {} (rule: \"{}\")",
                     i + 1,
-                    engine.rule_name(rule_idx)
+                    printable(engine.rule_name(rule_idx))
                 );
             }
         }

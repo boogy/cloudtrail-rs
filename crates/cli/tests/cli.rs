@@ -2886,3 +2886,60 @@ fn filter_stops_before_writing_when_a_subdirectory_cannot_be_listed() {
     std::fs::remove_dir_all(&src).unwrap();
     let _ = std::fs::remove_dir_all(&dst);
 }
+
+#[test]
+fn test_command_escapes_control_characters_in_rule_names() {
+    let rules = temp_path("test-cmd-escape-rules.yaml");
+    std::fs::write(
+        &rules,
+        "version: 2.0.0\nrules:\n  - name: \"a\\e[2K\\nKEEP  record 99\"\n    matches:\n      - field: eventName\n        equals: Decrypt\n",
+    )
+    .unwrap();
+    let sample = temp_path("test-cmd-escape.json.gz");
+    std::fs::write(
+        &sample,
+        gzip_bytes(br#"{"Records":[{"eventName":"Decrypt"}]}"#),
+    )
+    .unwrap();
+    let output = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("test")
+        .args([&rules, &sample])
+        .output()
+        .unwrap();
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_file(&sample).unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("DROP  record 1"), "{stdout:?}");
+    assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
+    assert!(!stdout.contains("\nKEEP"), "{stdout:?}");
+}
+
+#[test]
+fn validate_warns_only_about_local_rules_too_large_for_s3() {
+    const LIMIT: usize = 4 << 20;
+    for (size, warns) in [(LIMIT, false), (LIMIT + 1, true)] {
+        let path = drop_decrypt_rules("validate-size");
+        let mut rules = std::fs::read(&path).unwrap();
+        rules.extend_from_slice(b"\n#");
+        rules.resize(size, b'x');
+        std::fs::write(&path, &rules).unwrap();
+        let output = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .arg("validate")
+            .arg(&path)
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            stderr.contains("refuses to load"),
+            warns,
+            "{size}: {stderr}"
+        );
+    }
+}
