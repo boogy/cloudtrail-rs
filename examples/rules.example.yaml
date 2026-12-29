@@ -33,7 +33,7 @@
 #
 # The caller chooses `userAgent`, `roleSessionName` and the session name in
 # `principalId`, so never drop on those alone. Rules here also need a role ARN
-# or a value AWS sets. REPLACE account 123456789012 and its role names with yours.
+# or a value AWS sets. REPLACE account 123456789012 and its role and bucket names with yours.
 
 # Configuration version (supports semantic versioning)
 version: 2.0.0
@@ -115,13 +115,15 @@ rules:
       - field: errorCode
         absent: true
 
-  # Filter IAM role session renewals
+  # Filter IAM role session renewals: name the role that is assumed
   - name: IAM Session Renewals
     matches:
       - field: eventName
         regex: "^AssumeRole$"
       - field: requestParameters.roleSessionName
         regex: "^(botocore-session-|aws-sdk-|terraform-)\\d+"
+      - field: requestParameters.roleArn
+        equals: arn:aws:iam::123456789012:role/deploy-target
       - field: userIdentity.type
         regex: "^AssumedRole$"
       - field: userIdentity.sessionContext.sessionIssuer.arn
@@ -155,7 +157,7 @@ rules:
       - field: userIdentity.sessionContext.sessionIssuer.arn
         equals: arn:aws:iam::123456789012:role/datadog-integration
       - field: eventName
-        regex: "^(Describe|List|Get).*$"
+        regex: "^(Describe.*|List.*|GetMetric(Data|Statistics))$"
       - field: errorCode
         absent: true
 
@@ -383,7 +385,9 @@ rules:
       - field: userAgent
         regex: ".*Terraform.*"
       - field: userIdentity.sessionContext.sessionIssuer.arn
-        regex: "^arn:aws:iam::\\d{12}:role/terraform-.*$"
+        equals: arn:aws:iam::123456789012:role/terraform-ci
+      - field: requestParameters.bucketName
+        equals: tfstate-prod-euw1
       - field: errorCode
         absent: true
 
