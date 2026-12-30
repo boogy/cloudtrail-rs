@@ -75,7 +75,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Workflows do not leave the GitHub token in the checkout**, except where the Homebrew job pushes.
 - **Docs:** `CT_SOURCE_BUCKETS` is listed among the mandatory settings.
 - **`cli filter` refuses to overwrite any source object of the run**, not only the one being filtered. With overlapping source and destination (`filter logs logs/sub`), a source could be replaced before it was read, losing its records with exit code 0.
-- **A rule field path deeper than 128 segments is rejected at load.** No parsed record nests deeper, and an extreme path overflowed the stack when the ruleset was replaced.
+- **A rule field path deeper than 128 segments is rejected at load.** No parsed record nests deeper, and an extreme path overflowed the stack when the ruleset was replaced. Run `cloudtrail-rs validate` before upgrading: one such path fails the whole ruleset.
 - **Docs:** restrict writes to the source bucket and version it (the current object is read, not the event's version); size the SQS batch, visibility timeout and DLQ, because a timeout retries the whole batch.
 - **A deleted and recreated SSM rules parameter is picked up by warm Lambdas.** Its version restarts at 1, so a container holding version 1 of the old parameter kept the old rules. The modification date is now part of the change check.
 - **BREAKING: settings validation rejects an `observability.namespace` CloudWatch refuses** (blank, over 255 characters, leading `:`, not printable ASCII) when `metrics` is `emf`. Every metric was dropped silently. Run `cloudtrail-rs validate-settings` before upgrading.
@@ -122,7 +122,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - CI and the Makefile build with `--locked`; a stale `Cargo.lock` used to pass CI and fail at release time.
 - `make sample` works: the log file it reads was never in the repository.
 - The example settings use placeholder bucket names that nobody can register.
-- **`s3://` rules are capped at 4 MiB.** A larger object, declared or streamed, fails the load instead of being read into memory whole.
+- **`s3://` rules are capped at 4 MiB.** A larger object, declared or streamed, fails the load instead of being read into memory whole. Run `cloudtrail-rs validate` before upgrading: it warns about a local rules file this large.
 - **`cli filter` skips symlinked directories** under a local source; a link back to a parent made it walk the tree until the OS refused.
 - **`rules.expected_bucket_owner` is reported only where it applies.** The startup log and `cli validate-settings` showed it as an active control for `ssm://` and `file://` rules, which never send it.
 - **`cli filter` without `--settings` refuses to run while `CT_*` variables are set.** They apply only through `--settings`, so an exported `CT_SOURCE_BUCKETS`, `CT_DRY_RUN` or owner check was silently off.
@@ -157,7 +157,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`cli filter s3://…` streams large objects directly**, as the Lambda does. The size from the bucket listing was ignored, so every object was first read into memory, and one over `max_object_bytes` was downloaded twice.
 - **Container images start.** `/bootstrap` was published without the executable bit, because workflow artifacts drop file modes. The release now also starts every image, on both architectures, before publishing.
 - **Buffer mode no longer accepts a top-level JSON array as an envelope.** `[[…]]` was filtered in buffer mode and unrecognized in stream mode; both now treat it as unrecognized.
-- **A v2 field path with a `]` but no `[` is refused when the rules load**, like other malformed subscripts. `resources0].ARN` was read as a key that no record has, so a rule with `absent: true` or `negate: true` on it dropped records it should keep.
+- **A v2 field path with a `]` but no `[` is refused when the rules load**, like other malformed subscripts. `resources0].ARN` was read as a key that no record has, so a rule with `absent: true` or `negate: true` on it dropped records it should keep. Run `cloudtrail-rs validate` before upgrading: one such path fails the whole ruleset.
 - **`BytesIn` counts the whole object when a malformed one is copied in stream mode**, not only the part read before the parse error. It also counts the bytes read of a compressed object over `max_object_bytes` with `on_object_too_large: error`, and those read before a download fails in buffer mode; both were zero.
 - **`ObjectsCopiedUnparsed` counts only completed copies.** A failed write was counted, then counted again on redelivery.
 - **A rule is indexed by any condition on `eventSource` or `eventName` that has literals.** Only the first was tried, so `absent: false` or an open-ended regex before an `any_of` on the same field left the rule in the `always` bucket and could fail `validate --max-unindexed`. The records dropped are the same.
