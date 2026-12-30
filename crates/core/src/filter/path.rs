@@ -65,7 +65,8 @@ impl std::fmt::Display for PathParseError {
 /// `resources[0].ARN`, `resources[*].ARN`, `userIdentity.sessionContext.sessionIssuer.arn`.
 ///
 /// An empty path, an empty segment (`a..b`, `.a`, `a.`), an unclosed `[`, a
-/// `]` without `[`, or a subscript that is neither `*` nor a non-negative integer is an error.
+/// `]` without `[`, a subscript that is neither `*` nor a non-negative integer, or a
+/// segment with outer whitespace or an invisible character is an error.
 pub fn parse_path(s: &str) -> Result<Path, PathParseError> {
     if s.is_empty() {
         return Err(PathParseError("empty field path".into()));
@@ -78,6 +79,11 @@ pub fn parse_path(s: &str) -> Result<Path, PathParseError> {
         };
         if name.is_empty() {
             return Err(PathParseError(format!("empty path segment in {s:?}")));
+        }
+        if name.trim() != name || name.chars().any(is_invisible) {
+            return Err(PathParseError(format!(
+                "leading, trailing or invisible character in path segment {name:?}"
+            )));
         }
         if name.contains(']') {
             return Err(PathParseError(format!("']' without '[' in {s:?}")));
@@ -104,6 +110,18 @@ pub fn parse_path(s: &str) -> Result<Path, PathParseError> {
         }
     }
     Ok(Path { segments })
+}
+
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{feff}'
+        )
 }
 
 /// Lower a v1 `field_name` into a `Path` the way `resolve` traverses it: split
@@ -269,6 +287,26 @@ mod tests {
                 parse_path(bad).is_err(),
                 "{bad:?} must be rejected, not silently accepted"
             );
+        }
+    }
+
+    #[test]
+    fn rejects_outer_whitespace_and_invisible_characters() {
+        for bad in [
+            " errorCode",
+            "errorCode ",
+            "a. b",
+            "a .b",
+            "a [0]",
+            "errorCode\u{a0}",
+            "error\u{200b}Code",
+            "\u{feff}errorCode",
+            "error\nCode",
+        ] {
+            assert!(parse_path(bad).is_err(), "{bad:?} must be rejected");
+        }
+        for good in ["aws:tag/my key", "a.b c[0].d", "clé"] {
+            assert!(parse_path(good).is_ok(), "{good:?} must be accepted");
         }
     }
 
