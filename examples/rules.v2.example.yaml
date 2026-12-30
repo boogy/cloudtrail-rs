@@ -28,11 +28,12 @@
 #   Zero operators, or two, is a load-time error — not resolved by precedence.
 #
 # VALUE COERCION
-#   A path resolves to a *scalar* — string, number, or bool. Numbers and bools
-#   are compared as their JSON text, so `readOnly: true` is matched with
-#   `equals: "true"`, and `eventVersion: 1.08` with `equals: "1.08"`. A path
-#   landing on an object, an array, `null`, or nothing at all resolves to
-#   nothing — that is what `absent: true` tests for.
+#   A path resolves to a *scalar* — string, number, or bool. Bools are
+#   compared as `true` or `false` and numbers in a normalized form (`1.50` is
+#   `1.5`, `1e2` is `100.0`; see docs/rules.md), so `readOnly: true` is
+#   matched with `equals: "true"`, and `eventVersion: 1.08` with
+#   `equals: "1.08"`. A path landing on an object, an array, `null`, or
+#   nothing at all resolves to nothing — that is what `absent: true` tests for.
 #
 # VALIDATE BEFORE SHIPPING
 #   cloudtrail-rs validate examples/rules.v2.example.yaml

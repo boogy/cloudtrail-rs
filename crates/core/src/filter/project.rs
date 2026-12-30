@@ -10,12 +10,12 @@
 use crate::filter::path::{Path, Segment};
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 
 #[derive(Default)]
 pub(crate) struct Node {
-    pub(crate) keys: HashMap<String, Node>,
+    pub(crate) keys: BTreeMap<String, Node>,
     /// Fixed array subscripts kept as `(index, child)` pairs rather than a
     /// map: rulesets touch only a handful of indices per array.
     pub(crate) indices: Vec<(usize, Node)>,
@@ -95,7 +95,7 @@ pub(crate) fn project<'a>(
 /// `deserialize_str` decodes escapes the same way `next_key::<String>()` does,
 /// so malformed keys still error identically — only the `.to_owned()` is skipped.
 struct KeyLookup<'a> {
-    keys: &'a HashMap<String, Node>,
+    keys: &'a BTreeMap<String, Node>,
 }
 
 impl<'de, 'a> DeserializeSeed<'de> for KeyLookup<'a> {
@@ -657,6 +657,25 @@ mod tests {
                 first_value(&value, &p[0]).as_deref(),
                 "numeric literal diverged on record {record}"
             );
+        }
+    }
+
+    #[test]
+    fn numbers_resolve_to_the_normalized_text_the_docs_state() {
+        let p = paths(&["value"]);
+        let proj = Projection::build(&p);
+        for (literal, text) in [
+            ("1.50", "1.5"),
+            ("1e2", "100.0"),
+            ("1E2", "100.0"),
+            ("-0", "-0.0"),
+            ("-9223372036854775808", "-9223372036854775808"),
+            ("18446744073709551615", "18446744073709551615"),
+            ("18446744073709551616", "1.8446744073709552e+19"),
+        ] {
+            let record = format!(r#"{{"value":{literal}}}"#);
+            let projected = project(&record, &proj).expect("must project");
+            assert_eq!(projected[0].as_deref(), Some(text), "{literal}");
         }
     }
 

@@ -105,7 +105,7 @@ In both schema versions, a YAML tag that starts with a single `!`, such as `!dis
 cloudtrail-rs validate examples/rules.v2.example.yaml
 ```
 
-Values are compared as scalars: a number or bool is matched against its JSON text, so `readOnly: true` is written `equals: "true"`. A path landing on an object, an array, `null`, or nothing resolves to nothing — which is what `absent: true` matches.
+Values are compared as scalars: a bool is matched as `true` or `false`, so `readOnly: true` is written `equals: "true"`. A number is matched in a normalized form, which can differ from the text in the log. Integers written with digits only, optionally after a minus sign, keep them from `-9223372036854775808` to `18446744073709551615`, except that `-0` becomes `-0.0`. Any other number becomes the text of the nearest 64-bit float: `1.50` becomes `1.5`, `1e2` and `1E2` become `100.0`, and `18446744073709551616` becomes `1.8446744073709552e+19`. Write the normalized form in the rule: with `negate: true`, another spelling makes the condition true and can drop the record. A path landing on an object, an array, `null`, or nothing resolves to nothing — which is what `absent: true` matches.
 
 ## How a record is evaluated
 

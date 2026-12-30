@@ -140,6 +140,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Buffer mode needs about 40% less memory.** Survivors are compressed as they are found, not collected into a second copy of the body first. A 90 MiB body now peaks at about 108 MiB instead of 185, for 1–2% more CPU time. `gzip_chunks` above 1 is unchanged. At `gzip_level: 1` the compressed bytes can differ from the previous version; the decompressed content is the same.
 - **Stream mode is faster for most workloads**, by 0 to 17% depending on rules and records. Parsed records reach the filter in groups of about 32 KiB, not one at a time.
+- **Large rulesets are faster when many rules list the same busy event in `any_of`**: about 26 to 30% less time with 300 such rules, 0 to 5% with smaller rulesets. A rule with thousands of similar `any_of` values can be about 3% slower.
 - **Stream mode is about 4.6x faster** (117 MB, 100,000 records: 2.26 s to 0.49 s). The JSON parser read the decompressed body one byte at a time.
 - **SDK timeouts.** S3 data clients: 5 s connect, 30 s read (300 s for uploads, whose read timeout also covers sending the body). Config clients (S3/SSM rules): 3 s per attempt, 8 s across retries. A stalled connection now fails the attempt instead of consuming the Lambda deadline. The 8 s cap covers the whole S3 rules download, body included.
 - **A failed rules refresh backs off.** While a ruleset is cached, `ConfigStore` retries an expired-but-failing source after `min(ttl, 10 s)` instead of on every call, and logs each failure. With nothing cached, every invocation retries.
@@ -176,6 +177,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Documentation
 
+- **Rules match numbers in a normalized form**, not as written in the log: `1e2` is matched as `100.0`. `docs/rules.md` said the JSON text, so a rule with `negate: true` could drop more than intended.
 - **Memory per `object_concurrency` slot is stated correctly.** The settings table gave half of what a slot could take, and `max_object_bytes` was described as the memory limit; it caps each buffer, not the total.
 - `cli filter --settings` also needs `source.allowed_buckets`; the CLI guide left it out.
 - `destination.key_prefix` must not be the start of the source keys when both use one bucket; the self-trigger guard fails those objects.
