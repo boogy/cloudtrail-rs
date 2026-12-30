@@ -15,6 +15,8 @@ The EMF sink writes **one aggregate line** carrying every metric below except `R
 
 Namespace: `observability.namespace` (`CT_METRICS_NAMESPACE`), default `cloudtrail-rs`.
 
+**Keep Lambda's application log level at `INFO`, `DEBUG` or `TRACE`.** Metric lines carry no `level`, and with the JSON log format [Lambda treats such lines as `INFO`](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-cloudwatchlogs-log-level.html). At `WARN`, `ERROR` or `FATAL` it can discard them, leaving alarms on these metrics without data. To log less, set `CT_LOG_LEVEL`: it does not affect metrics.
+
 **Values are deltas, not running totals.** `snapshot_and_reset` swaps every counter back to zero, so each snapshot covers exactly one invocation. Sum them over a window in CloudWatch; do not treat them as gauges.
 
 ## The reconciliation invariants
