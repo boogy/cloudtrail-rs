@@ -602,6 +602,23 @@ rules:
         );
     }
 
+    #[test]
+    fn inflation_stops_at_the_cap() {
+        let mut input = gzip_bytes(&vec![b'a'; 1024 * 1024]);
+        input.truncate(input.len() - 8);
+        let cfg = Processing {
+            max_object_bytes: 100,
+            ..Processing::default()
+        };
+
+        // Reading to the end would report the missing trailer instead.
+        let err = buffer_run(&input, &no_op_engine(), &cfg).unwrap_err();
+        assert!(
+            matches!(err, CoreError::ObjectTooLarge { limit: 100 }),
+            "{err:?}"
+        );
+    }
+
     /// Falsifiable: a plain `max_object_bytes + 1` wraps to 0 at `u64::MAX`,
     /// making `.take(0)` read nothing and every object fail to decompress.
     #[test]

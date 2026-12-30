@@ -394,6 +394,23 @@ impl LambdaProcess {
         }
     }
 
+    /// Blocks until the child has logged a metric (EMF) line and returns the first.
+    pub fn wait_for_metrics(&self, timeout: Duration) -> serde_json::Value {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let logs = self.logs();
+            let line = logs
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|value| value.get("_aws").is_some());
+            if let Some(line) = line {
+                return line;
+            }
+            assert!(Instant::now() < deadline, "no metric line in:\n{logs}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Asserts the function reported exactly one successful invocation and
     /// returns its body.
     pub fn expect_one_response(&mut self, api: &FakeRuntimeApi, timeout: Duration) -> String {
