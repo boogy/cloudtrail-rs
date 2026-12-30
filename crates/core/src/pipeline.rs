@@ -1061,6 +1061,47 @@ rules:
     }
 
     #[tokio::test]
+    async fn a_disallowed_bucket_with_an_ack_id_fails_only_its_own_message() {
+        let store = Arc::new(InMemoryStore::new());
+        let body = gzip_bytes(&cloudtrail_body(&["ConsoleLogin"]));
+        store.seed("trail-bucket", "a.json.gz", body.clone());
+        store.seed("other-bucket", "b.json.gz", body);
+        let metrics = Arc::new(Metrics::default());
+        let (config, _src) = config_store(no_op_rules(), metrics.clone());
+        let decoder = Arc::new(StubDecoder(vec![
+            item(
+                Some("allowed"),
+                vec![object("trail-bucket", "a.json.gz", None)],
+            ),
+            item(
+                Some("disallowed"),
+                vec![object("other-bucket", "b.json.gz", None)],
+            ),
+        ]));
+
+        let mut settings = base_settings();
+        settings.behavior.partial_batch_failures = true;
+        settings.source.allowed_buckets = vec!["trail-bucket".to_string()];
+        let destination = settings.destination.bucket.clone();
+
+        let outcome = Pipeline::new(
+            Arc::new(settings),
+            decoder,
+            store.clone(),
+            config,
+            metrics,
+            Arc::new(RecordingSink::new()),
+        )
+        .handle(b"{}")
+        .await
+        .expect("a disallowed bucket with an ack id must not fail the batch");
+
+        assert_eq!(outcome.failed_ack_ids, vec!["disallowed".to_string()]);
+        assert!(store.contains(&destination, "a.json.gz"));
+        assert!(!store.contains(&destination, "b.json.gz"));
+    }
+
+    #[tokio::test]
     async fn an_object_outside_source_allowed_buckets_is_refused_unread() {
         let store = Arc::new(InMemoryStore::new());
         store.seed(

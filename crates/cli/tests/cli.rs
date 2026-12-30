@@ -1585,6 +1585,37 @@ fn filter_dry_run_previews_an_oversized_object_through_stream_mode() {
     std::fs::remove_file(&input_path).unwrap();
 }
 
+#[test]
+fn filter_dry_run_writes_nothing_when_an_oversized_object_is_retried() {
+    let rules_path = drop_decrypt_rules("filter-dryrun-retry-rules");
+    let input_path = temp_path("filter-dryrun-retry-input.json.gz");
+    std::fs::write(&input_path, gzip_bytes(MIXED)).unwrap();
+    let settings_path = write_settings(
+        "filter-dryrun-retry-settings.yaml",
+        "version: 1\nsource:\n  allowed_buckets: [trail-bucket]\nrules:\n  uri: file:///unused.yaml\ndestination:\n  bucket: unused-by-the-cli\nprocessing:\n  max_object_bytes: 10\n  mode: buffer\nbehavior:\n  dry_run: true\n",
+    );
+    let output_path = temp_path("filter-dryrun-retry-output.json.gz");
+
+    let output = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("filter")
+        .args([&input_path, &output_path])
+        .arg("--rules")
+        .arg(&rules_path)
+        .arg("--settings")
+        .arg(&settings_path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("retrying via stream"), "{stderr}");
+    assert!(!output_path.exists(), "a dry run must write nothing");
+
+    std::fs::remove_file(&rules_path).unwrap();
+    std::fs::remove_file(&settings_path).unwrap();
+    std::fs::remove_file(&input_path).unwrap();
+}
+
 /// Falsifiable: the count of objects the real run would hand to
 /// `behavior.on_unrecognized_object` is not printed at all without the fix.
 #[test]
@@ -2511,6 +2542,44 @@ fn validate_and_test_refuse_rules_from_another_accounts_bucket() {
         assert!(output.stdout.is_empty(), "{args:?}");
     }
     std::fs::remove_file(&sample_path).unwrap();
+}
+
+#[test]
+fn filter_checks_the_rules_bucket_owner_in_settings() {
+    let endpoint = rules_endpoint();
+    let input_path = temp_path("filter-owner-input.json.gz");
+    std::fs::write(&input_path, gzip_bytes(MIXED)).unwrap();
+    for (owner, accepted) in [(RULES_BUCKET_OWNER, true), ("999999999999", false)] {
+        let settings_path = write_settings(
+            &format!("filter-owner-{owner}.yaml"),
+            &format!(
+                "version: 1\nsource:\n  allowed_buckets: [trail-bucket]\nrules:\n  uri: s3://rules-bucket/rules.json\n  expected_bucket_owner: \"{owner}\"\ndestination:\n  bucket: unused-by-the-cli\n"
+            ),
+        );
+        let output_path = temp_path(&format!("filter-owner-{owner}-output.json.gz"));
+        let output = Command::cargo_bin("cloudtrail-rs")
+            .unwrap()
+            .arg("filter")
+            .args([&input_path, &output_path])
+            .args(["--rules", "s3://rules-bucket/rules.json", "--settings"])
+            .arg(&settings_path)
+            .env_clear()
+            .env("HOME", "/nonexistent")
+            .env("AWS_CONFIG_FILE", "/dev/null")
+            .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+            .env("AWS_REGION", "us-east-1")
+            .env("AWS_ENDPOINT_URL", &endpoint)
+            .env("AWS_ACCESS_KEY_ID", "x")
+            .env("AWS_SECRET_ACCESS_KEY", "x")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), accepted, "{owner}: {stderr}");
+        assert_eq!(output_path.exists(), accepted, "{owner}: {stderr}");
+        let _ = std::fs::remove_file(&output_path);
+        std::fs::remove_file(&settings_path).unwrap();
+    }
+    std::fs::remove_file(&input_path).unwrap();
 }
 
 #[test]
