@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use assert_cmd::Command;
@@ -3130,4 +3130,172 @@ fn validate_warns_only_about_local_rules_too_large_for_s3() {
             "{size}: {stderr}"
         );
     }
+}
+
+/// An S3 endpoint with `keys` objects of a claimed `size`. A GET is answered once `gate`
+/// of them have been open together; the counter is the most that ever were.
+fn s3_counting_open_gets(keys: usize, size: u64, gate: usize) -> (String, Arc<AtomicUsize>) {
+    let contents: String = (0..keys)
+        .map(|n| format!("<Contents><Key>logs/{n:02}.json.gz</Key><Size>{size}</Size></Contents>"))
+        .collect();
+    let list =
+        format!("<ListBucketResult><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (most, open) = (Arc::clone(&peak), Arc::new(AtomicUsize::new(0)));
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let (list, most, open) = (list.clone(), Arc::clone(&most), Arc::clone(&open));
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && conn.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                let body = if head.contains("list-type=2") {
+                    list.into_bytes()
+                } else {
+                    let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(now, Ordering::SeqCst);
+                    let start = std::time::Instant::now();
+                    while most.load(Ordering::SeqCst) < gate && start.elapsed().as_secs() < 10 {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    open.fetch_sub(1, Ordering::SeqCst);
+                    gzip_bytes(MIXED)
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = conn.write_all(&[reply.as_bytes(), &body].concat());
+            });
+        }
+    });
+    (endpoint, peak)
+}
+
+fn open_gets_while_filtering(size: u64, gate: usize, args: &[&str]) -> usize {
+    let rules = drop_decrypt_rules("overlap-rules");
+    let out = temp_path("overlap-out");
+    let settings = settings_with("overlap-settings", "processing:\n  mode: buffer\n");
+    let (endpoint, peak) = s3_counting_open_gets(20, size, gate);
+    let output = filter_s3_command(
+        "s3://source-bucket/logs/",
+        out.to_str().unwrap(),
+        &rules,
+        &endpoint,
+    )
+    .arg("--settings")
+    .arg(&settings)
+    .args(args)
+    .output()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 20);
+    std::fs::remove_dir_all(&out).unwrap();
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_file(&settings).unwrap();
+    peak.load(Ordering::SeqCst)
+}
+
+#[test]
+fn filter_processes_as_many_objects_at_once_as_concurrency_allows() {
+    assert_eq!(open_gets_while_filtering(90, 16, &[]), 16);
+    assert_eq!(open_gets_while_filtering(90, 3, &["--concurrency", "3"]), 3);
+    assert_eq!(open_gets_while_filtering(90, 1, &["--concurrency", "1"]), 1);
+}
+
+#[test]
+fn filter_waits_for_memory_before_it_downloads_a_large_object() {
+    let budget = ["--max-memory-mib", "64"];
+    let mib = 1024 * 1024;
+    assert_eq!(open_gets_while_filtering(5 * mib / 2, 2, &budget), 2);
+    assert_eq!(open_gets_while_filtering(8 * mib, 1, &budget), 1);
+    assert_eq!(open_gets_while_filtering(8 * 1024 * mib, 1, &budget), 1);
+}
+
+#[test]
+fn filter_gives_the_same_result_at_any_concurrency() {
+    let rules = drop_decrypt_rules("same-result-rules");
+    let source = temp_path("same-result-in");
+    std::fs::create_dir_all(source.join("sub")).unwrap();
+    let decrypt = br#"{"Records":[{"eventName":"Decrypt"}]}"#;
+    for n in 0..40 {
+        let body = match n % 5 {
+            0 => gzip_bytes(decrypt),
+            1 => gzip_bytes(br#"{"other":1}"#),
+            2 => b"not gzip".to_vec(),
+            // A last member far smaller than the body: its size hint is too low.
+            3 => {
+                let (head, tail) = MIXED.split_at(MIXED.len() - 1);
+                [gzip_bytes(head), gzip_bytes(tail)].concat()
+            }
+            _ => gzip_bytes(MIXED),
+        };
+        std::fs::write(source.join(format!("sub/{n:02}.json.gz")), body).unwrap();
+    }
+    let settings = settings_with(
+        "same-result-settings",
+        "behavior:\n  on_parse_error: error\n",
+    );
+    let out = temp_path("same-result-out");
+    let run = |concurrency: &str| {
+        let output = filter_command(&source, &out, &rules)
+            .args(["--concurrency", concurrency, "--settings"])
+            .arg(&settings)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let mut files: Vec<_> = std::fs::read_dir(out.join("sub"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+            .collect();
+        files.sort();
+        std::fs::remove_dir_all(&out).unwrap();
+        (output.stdout, output.stderr, files)
+    };
+    let one = run("1");
+    let summary = "processed 40 object(s): 16 written, 8 fully dropped, 8 copied verbatim, \
+                   0 skipped, 8 failed";
+    let stdout = String::from_utf8_lossy(&one.0);
+    assert!(stdout.contains(summary), "{stdout}");
+    assert_eq!(one.2.len(), 24);
+    assert_eq!(kept_event_names(&one.2[1].1), kept_event_names(&one.2[2].1));
+    assert!(one == run("16"));
+    std::fs::remove_dir_all(&source).unwrap();
+    std::fs::remove_file(&rules).unwrap();
+    std::fs::remove_file(&settings).unwrap();
+}
+
+#[test]
+fn filter_s3_overlap_is_refused_for_every_key_and_only_in_the_same_bucket() {
+    let rules = drop_decrypt_rules("s3-overlap-keys-rules");
+    let keys = ["logs/z.json.gz", "logs/sub/z.json.gz", "logs/a.json.gz"];
+    for (dest, puts) in [("s3://src/logs/sub/", 2), ("s3://other/logs/sub/", 3)] {
+        let (endpoint, requests) = s3_recording_requests(&keys);
+        let output = filter_s3("s3://src/logs/", dest, &rules, &endpoint);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), puts == 3, "{stderr}");
+        let written = with_method(&requests, "put ");
+        assert_eq!(written.len(), puts, "{written:?}");
+        if puts == 2 {
+            assert!(
+                stderr.contains("  z.json.gz -> FAILED: refusing"),
+                "{stderr}"
+            );
+            assert!(
+                !written
+                    .iter()
+                    .any(|p| p.starts_with("put /src/logs/sub/z."))
+            );
+        }
+    }
+    std::fs::remove_file(&rules).unwrap();
 }
