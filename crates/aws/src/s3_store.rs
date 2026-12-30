@@ -6,7 +6,6 @@ use aws_sdk_s3::Client;
 use aws_sdk_s3::operation::get_object::GetObjectError;
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
 use aws_smithy_types::byte_stream::ByteStream;
-use aws_smithy_types::error::display::DisplayErrorContext;
 use aws_smithy_types::timeout::TimeoutConfig;
 use bytes::Bytes;
 use cloudtrail_rs_core::config::Processing;
@@ -15,6 +14,7 @@ use cloudtrail_rs_core::model::PutMeta;
 use cloudtrail_rs_core::ports::ObjectStore;
 use tokio::io::AsyncReadExt;
 
+use crate::error_text::sdk_error_text;
 use crate::http_client::{commit_timeouts, ring_http_client, upload_timeouts};
 
 /// Default multipart part size, matching `processing.multipart_part_bytes`'s
@@ -125,7 +125,7 @@ impl S3ObjectStore {
             let out = req
                 .send()
                 .await
-                .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
+                .map_err(|e| StoreError::Backend(sdk_error_text(&e)))?;
             for obj in out.contents() {
                 if let Some(k) = obj.key() {
                     let size = obj.size().and_then(|n| u64::try_from(n).ok());
@@ -200,7 +200,7 @@ impl ObjectStore for S3ObjectStore {
             .config_override(with_timeouts(timeouts))
             .send()
             .await
-            .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
+            .map_err(|e| StoreError::Backend(sdk_error_text(&e)))?;
         Ok(())
     }
 
@@ -228,7 +228,7 @@ impl ObjectStore for S3ObjectStore {
             .content_encoding(meta.content_encoding)
             .send()
             .await
-            .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
+            .map_err(|e| StoreError::Backend(sdk_error_text(&e)))?;
         let upload_id = created.upload_id().ok_or_else(|| {
             StoreError::Backend("CreateMultipartUpload response missing upload_id".to_string())
         })?;
@@ -264,7 +264,7 @@ impl ObjectStore for S3ObjectStore {
             .send()
             .await
             .map(|_| ())
-            .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))));
+            .map_err(|e| StoreError::Backend(sdk_error_text(&e)));
 
         if let Err(e) = result {
             self.abort_upload(b, k, upload_id).await;
@@ -291,7 +291,7 @@ impl S3ObjectStore {
                 bucket = b,
                 key = k,
                 upload_id,
-                error = %DisplayErrorContext(e),
+                error = %sdk_error_text(&e),
                 "failed to abort multipart upload; its parts stay billed until a lifecycle rule removes them"
             );
         }
@@ -347,7 +347,7 @@ impl S3ObjectStore {
                 .config_override(with_timeouts(timeouts))
                 .send()
                 .await
-                .map_err(|e| StoreError::Backend(format!("{}", DisplayErrorContext(e))))?;
+                .map_err(|e| StoreError::Backend(sdk_error_text(&e)))?;
             let e_tag = out.e_tag().ok_or_else(|| {
                 StoreError::Backend("UploadPart response missing e_tag".to_string())
             })?;
@@ -381,7 +381,7 @@ fn map_get_error(
             bucket: bucket.to_string(),
             key: key.to_string(),
         },
-        _ => StoreError::Backend(format!("{}", DisplayErrorContext(err))),
+        _ => StoreError::Backend(sdk_error_text(&err)),
     }
 }
 

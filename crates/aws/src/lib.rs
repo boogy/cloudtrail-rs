@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod error_text;
 mod http_client;
 mod s3_config;
 mod s3_store;

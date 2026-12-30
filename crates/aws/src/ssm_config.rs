@@ -6,11 +6,11 @@
 use async_trait::async_trait;
 use aws_config::SdkConfig;
 use aws_sdk_ssm::Client;
-use aws_smithy_types::error::display::DisplayErrorContext;
 use cloudtrail_rs_core::error::ConfigError;
 use cloudtrail_rs_core::model::VersionTag;
 use cloudtrail_rs_core::ports::ConfigSource;
 
+use crate::error_text::sdk_error_text;
 use crate::http_client::{config_timeouts, ring_http_client};
 
 pub struct SsmConfigSource {
@@ -45,7 +45,7 @@ impl SsmConfigSource {
             .with_decryption(true)
             .send()
             .await
-            .map_err(|e| ConfigError::Source(format!("{}", DisplayErrorContext(e))))?;
+            .map_err(|e| ConfigError::Source(sdk_error_text(&e)))?;
         out.parameter.ok_or_else(|| {
             ConfigError::Source("GetParameter response missing parameter".to_string())
         })

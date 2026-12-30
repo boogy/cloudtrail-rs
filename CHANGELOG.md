@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **S3 and SSM error replies are no longer logged whole.** For an expired or mismatched session token, AWS can repeat the token in its reply, and the whole reply went to the logs, the Lambda error and the CLI output. Errors now show the code, message, HTTP status and request IDs.
 - **The example rule for Kubernetes service accounts needs your account ID and source addresses.** It dropped every `AssumeRoleWithWebIdentity` for a role with a matching name, in any account and from any address, so the use of a stolen service account token left no record. **If you copied this rule, compare it with the new version** and set both values. The v2 example dropped web-identity sign-ins to every role of its sandbox account; it now names one role.
 - **Five example rules drop only what their name says.** They were too broad, so stolen credentials could act without leaving a record. **If you copied one, compare it with the new version** and set your own role, bucket and account:
   - "IAM Session Renewals" dropped a session for any role, in any account. It now names the assumed role.
