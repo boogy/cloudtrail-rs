@@ -181,6 +181,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The permissions an on-failure destination or DLQ needs, and the alarms that show when Lambda could not save a failed event (`DestinationDeliveryFailures`, `DeadLetterErrors`).
 - How to restrict who can trigger the function with `aws:SourceArn` and `aws:SourceAccount`, and where `aws:SourceAccount` breaks EventBridge.
 - `HTTP_PROXY` and `HTTPS_PROXY` are ignored; the functions and the CLI need a direct route to S3 and SSM.
+- Lambda's application log level must stay at `INFO`, `DEBUG` or `TRACE`; above that, Lambda can discard the metric lines. Also advised against metric namespaces that start with `AWS/`.
 - Recommended an `AbortIncompleteMultipartUpload` lifecycle rule on the destination bucket.
 - Images are signed but not attested; only release archives are. The README said otherwise.
 - `SETTINGS_URI` supports only `file://`; `s3://` and `ssm://` never worked.
