@@ -8,7 +8,7 @@ mod raw_text;
 mod stream;
 mod tally;
 
-pub use buffer::{Outcome, buffer_run, for_each_record};
+pub use buffer::{Outcome, buffer_run, decompressed_size_hint, for_each_record};
 pub use discard::DiscardStore;
 pub use stream::stream_run;
 pub use tally::RecordTally;

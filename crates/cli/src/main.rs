@@ -10,9 +10,10 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -33,9 +34,12 @@ use cloudtrail_rs_core::metrics::Metrics;
 use cloudtrail_rs_core::model::PutMeta;
 use cloudtrail_rs_core::ports::{ConfigSource, ObjectStore};
 use cloudtrail_rs_core::process::{
-    DiscardStore, Outcome, RecordTally, buffer_run, for_each_record, stream_run,
+    DiscardStore, Outcome, RecordTally, buffer_run, decompressed_size_hint, for_each_record,
+    stream_run,
 };
 use flate2::read::MultiGzDecoder;
+use futures_util::StreamExt;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// `println!`/`eprintln!` that ignore write errors: a closed pipe must not abort a batch.
 macro_rules! progress {
@@ -126,6 +130,15 @@ enum Command {
         /// Omit for built-in defaults.
         #[arg(long)]
         settings: Option<PathBuf>,
+        /// Objects processed at the same time.
+        #[arg(long, value_name = "N", default_value_t = 16,
+              value_parser = clap::value_parser!(u8).range(1..=64))]
+        concurrency: u8,
+        /// Memory for object contents, shared by all objects in progress. An object
+        /// that needs more is processed when it can have all of it.
+        #[arg(long, value_name = "MIB", default_value_t = 512,
+              value_parser = clap::value_parser!(u32).range(64..=1_048_576))]
+        max_memory_mib: u32,
     },
     /// Load a settings document and run the exact validation the Lambda binaries
     /// run at cold start, so a bad value that would otherwise panic mid-invocation
@@ -217,8 +230,24 @@ struct SrcObject {
     fetch: String,
     /// False when `fetch` is a lossy copy of the real name, so it must not be opened.
     name_is_utf8: bool,
-    rel: String,
+    rel: Rel,
     size: Option<u64>,
+}
+
+/// A batch lists up to millions of objects, so an S3 key is stored once.
+enum Rel {
+    /// Starts at this byte of `fetch`.
+    Suffix(usize),
+    Own(String),
+}
+
+impl SrcObject {
+    fn rel(&self) -> &str {
+        match &self.rel {
+            Rel::Suffix(start) => &self.fetch[*start..],
+            Rel::Own(rel) => rel,
+        }
+    }
 }
 
 /// The parts of a settings document `filter` honours, resolved once per run:
@@ -321,6 +350,8 @@ enum Mode {
 struct LocalObjectStore {
     /// The local file whose permissions a newly created file gets.
     source: Option<PathBuf>,
+    /// The files this run has written, shared by all its objects.
+    written: Arc<Mutex<HashSet<FileId>>>,
 }
 
 impl LocalObjectStore {
@@ -353,6 +384,20 @@ impl LocalObjectStore {
             options.mode(permissions.mode() & 0o777);
         }
         options.open(path).map(tokio::fs::File::from_std)
+    }
+
+    /// Renames `partial` to `key` unless another object of this run was written there.
+    fn commit(&self, partial: &str, key: &str) -> Result<(), StoreError> {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if file_id(Path::new(key)).is_some_and(|id| written.contains(&id)) {
+            return Err(StoreError::Backend(format!(
+                "refusing to write {key} over another object of this run: the destination \
+                 treats both names as the same file"
+            )));
+        }
+        std::fs::rename(partial, key).map_err(|e| Self::io_error(key, "rename into", e))?;
+        written.extend(file_id(Path::new(key)));
+        Ok(())
     }
 
     fn io_error(key: &str, what: &str, e: std::io::Error) -> StoreError {
@@ -410,7 +455,9 @@ impl ObjectStore for LocalObjectStore {
         _meta: PutMeta,
     ) -> Result<(), StoreError> {
         Self::create_parent(key)?;
-        let partial = format!("{key}.{}.partial", std::process::id());
+        static PARTIALS: AtomicU64 = AtomicU64::new(0);
+        let n = PARTIALS.fetch_add(1, Ordering::Relaxed);
+        let partial = format!("{key}.{}-{n}.partial", std::process::id());
 
         // `create_new` never follows a symlink planted at this guessable name.
         let _ = tokio::fs::remove_file(&partial).await;
@@ -434,13 +481,13 @@ impl ObjectStore for LocalObjectStore {
         drop(file);
 
         match copied {
-            Ok(_) => match tokio::fs::rename(&partial, key).await {
-                Ok(()) => Ok(()),
-                Err(e) => {
+            Ok(_) => {
+                let committed = self.commit(&partial, key);
+                if committed.is_err() {
                     let _ = tokio::fs::remove_file(&partial).await;
-                    Err(Self::io_error(key, "rename into", e))
                 }
-            },
+                committed
+            }
             Err(e) => {
                 let _ = tokio::fs::remove_file(&partial).await;
                 Err(StoreError::Backend(format!(
@@ -688,7 +735,7 @@ fn collect_local(
                 out.push(SrcObject {
                     fetch: path.to_string_lossy().into_owned(),
                     name_is_utf8: path.to_str().is_some(),
-                    rel,
+                    rel: Rel::Own(rel),
                     size: std::fs::metadata(&path).ok().map(|m| m.len()),
                 });
             }
@@ -698,7 +745,7 @@ fn collect_local(
 }
 
 /// Enumerates every in-scope source object under a batch source, sorted by
-/// relative key. In scope means what it means in production: the deployment's
+/// relative key (local) or key (S3). In scope means what it means in production: the deployment's
 /// key regexes, compiled into the same [`KeyFilter`] the pipeline applies.
 async fn enumerate(
     src: &Location,
@@ -719,22 +766,19 @@ async fn enumerate(
                 .await?
                 .into_iter()
                 .filter(|(k, _)| keys.allows(k))
-                .map(|(k, size)| {
-                    let rel = k
-                        .strip_prefix(dir.as_str())
-                        .unwrap_or(k.as_str())
-                        .to_string();
-                    SrcObject {
-                        fetch: k,
-                        name_is_utf8: true,
-                        rel,
-                        size,
-                    }
+                .map(|(k, size)| SrcObject {
+                    rel: Rel::Suffix(if k.starts_with(&dir) { dir.len() } else { 0 }),
+                    fetch: k,
+                    name_is_utf8: true,
+                    size,
                 })
                 .collect()
         }
     };
-    objs.sort_by(|a, b| a.rel.cmp(&b.rel));
+    match src {
+        Location::Local(_) => objs.sort_unstable_by(|a, b| a.rel().cmp(b.rel())),
+        Location::S3 { .. } => objs.sort_unstable_by(|a, b| a.fetch.cmp(&b.fetch)),
+    }
     Ok(objs)
 }
 
@@ -870,20 +914,6 @@ fn single_dest_key(dst: &Location) -> anyhow::Result<String> {
     }
 }
 
-/// Identifies `key` for comparing source and destination objects: the canonical
-/// path or the S3 key. `None` when the two sides can never be the same object.
-fn same_store_id(src: &Location, dst: &Location, key: &str) -> Option<OsString> {
-    match (src, dst) {
-        (Location::S3 { bucket: sb, .. }, Location::S3 { bucket: db, .. }) => {
-            (sb == db).then(|| key.into())
-        }
-        (Location::Local(_), Location::Local(_)) => {
-            Some(resolve_local(Path::new(key)).into_os_string())
-        }
-        _ => None,
-    }
-}
-
 /// The path a write to `path` reaches once its missing directories are created.
 fn resolve_local(path: &Path) -> PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
@@ -940,34 +970,103 @@ fn is_special_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir())
 }
 
-/// Everything a `filter` run needs to process one object, so the single-file and
-/// batch paths share one implementation that mirrors `Pipeline`'s per-object
-/// policy rather than approximating it.
-struct Filterer {
+const KIB: u64 = 1024;
+
+/// Bounds the memory of all objects in progress. Two pools, because an object still
+/// holds its compressed bytes while it waits for room to decompress them.
+struct MemoryBudget {
+    compressed: Pool,
+    bodies: Pool,
+}
+
+impl MemoryBudget {
+    fn new(mib: u32) -> Self {
+        let kib = mib * 1024;
+        Self {
+            compressed: Pool::new(kib / 4),
+            bodies: Pool::new(kib - kib / 4),
+        }
+    }
+}
+
+struct Pool {
+    free_kib: Semaphore,
+    kib: u32,
+}
+
+impl Pool {
+    fn new(kib: u32) -> Self {
+        Self {
+            free_kib: Semaphore::new(kib as usize),
+            kib,
+        }
+    }
+
+    /// Waits for `bytes`, or for the whole pool if that is smaller.
+    async fn reserve(&self, bytes: u64) -> SemaphorePermit<'_> {
+        let kib = u32::try_from(bytes.div_ceil(KIB)).unwrap_or(u32::MAX);
+        self.free_kib
+            .acquire_many(kib.min(self.kib))
+            .await
+            .expect("the pool is never closed")
+    }
+}
+
+/// What all objects of a `filter` run share.
+struct Run {
     engine: Engine,
     cfg: FilterConfig,
     metrics: Metrics,
     src: Location,
     dst: Location,
-    sources: HashSet<OsString>,
+    /// S3 objects are sorted by key: `overwrites_source` searches them.
+    objects: Vec<SrcObject>,
+    source_paths: HashSet<PathBuf>,
     source_entries: HashSet<(FileId, FileId)>,
-    local: LocalObjectStore,
     s3: Option<S3ObjectStore>,
+    memory: MemoryBudget,
+}
+
+/// Processes one object, so the single-file and batch paths share one
+/// implementation that mirrors `Pipeline`'s per-object policy rather than
+/// approximating it.
+struct Filterer {
+    run: Arc<Run>,
+    local: LocalObjectStore,
 }
 
 impl Filterer {
     fn store(&self, loc: &Location) -> &dyn ObjectStore {
         match loc {
             Location::Local(_) => &self.local,
-            Location::S3 { .. } => self.s3.as_ref().expect("s3 store built when a side is s3"),
+            Location::S3 { .. } => self
+                .run
+                .s3
+                .as_ref()
+                .expect("s3 store built when a side is s3"),
         }
     }
 
     /// Whether `dst_key` is a source object of this run, its own or one not read yet.
     fn overwrites_source(&self, dst_key: &str) -> bool {
-        same_store_id(&self.src, &self.dst, dst_key).is_some_and(|id| self.sources.contains(&id))
-            || !self.dst.is_s3()
-                && local_entry_id(dst_key).is_some_and(|id| self.source_entries.contains(&id))
+        match (&self.run.src, &self.run.dst) {
+            (Location::S3 { bucket: from, .. }, Location::S3 { bucket: to, .. }) => {
+                from == to
+                    && self
+                        .run
+                        .objects
+                        .binary_search_by(|o| o.fetch.as_str().cmp(dst_key))
+                        .is_ok()
+            }
+            (Location::Local(_), Location::Local(_)) => {
+                self.run
+                    .source_paths
+                    .contains(&resolve_local(Path::new(dst_key)))
+                    || local_entry_id(dst_key)
+                        .is_some_and(|id| self.run.source_entries.contains(&id))
+            }
+            _ => false,
+        }
     }
 
     /// Reads the source object with `processing.max_object_bytes` applied to the
@@ -975,15 +1074,18 @@ impl Filterer {
     /// uncapped, so a multi-gigabyte object OOM-kills the process before
     /// `buffer_run` can reject it. The read `Pipeline::fetch_with_missing_policy`
     /// performs.
-    async fn fetch_capped(&self, src_key: &str) -> Result<Bytes, CoreError> {
+    async fn fetch_capped(&self, src_key: &str, size: u64) -> Result<Bytes, CoreError> {
         use tokio::io::AsyncReadExt;
 
-        let limit = self.cfg.processing.max_object_bytes;
-        let bucket = self.src.bucket();
-        let reader = self.store(&self.src).get_stream(bucket, src_key).await?;
+        let limit = self.run.cfg.processing.max_object_bytes;
+        let bucket = self.run.src.bucket();
+        let reader = self
+            .store(&self.run.src)
+            .get_stream(bucket, src_key)
+            .await?;
         // One byte past the cap, so exceeding it is detectable. Saturating:
         // at `limit == u64::MAX` a wrapping `+ 1` would `take(0)`.
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(usize::try_from(size.min(limit)).unwrap_or(0));
         reader
             .take(limit.saturating_add(1))
             .read_to_end(&mut buf)
@@ -1009,10 +1111,41 @@ impl Filterer {
     async fn buffer_eval(
         &self,
         src_key: &str,
+        size: u64,
     ) -> Result<(Bytes, Result<(Outcome, RecordTally), CoreError>), CoreError> {
-        let bytes = self.fetch_capped(src_key).await?;
-        let evaluated = buffer_run(&bytes, &self.engine, &self.cfg.processing);
-        Ok((bytes, evaluated))
+        let bytes = self.fetch_capped(src_key, size).await?;
+        let cap = self.run.cfg.processing.max_object_bytes;
+        // The hint can be wrong, so it is enforced; the second attempt gets the full cap.
+        let hint = decompressed_size_hint(&bytes, cap) as u64;
+        let mut processing = self.run.cfg.processing.clone();
+        processing.max_object_bytes = hint.min(cap);
+        let copies = if processing.gzip_chunks > 1 { 2 } else { 1 };
+        loop {
+            let limit = processing.max_object_bytes;
+            let _body = self
+                .run
+                .memory
+                .bodies
+                .reserve(limit.saturating_mul(copies))
+                .await;
+            let evaluated =
+                tokio::task::block_in_place(|| buffer_run(&bytes, &self.run.engine, &processing));
+            if limit < cap && matches!(evaluated, Err(CoreError::ObjectTooLarge { .. })) {
+                processing.max_object_bytes = cap;
+                continue;
+            }
+            return Ok((bytes, evaluated));
+        }
+    }
+
+    /// Room for one streamed object: an upload part and the largest record.
+    async fn reserve_stream(&self) -> SemaphorePermit<'_> {
+        let part = self.run.cfg.processing.multipart_part_bytes;
+        self.run
+            .memory
+            .bodies
+            .reserve(part.saturating_add(8 * KIB * KIB))
+            .await
     }
 
     async fn process(
@@ -1021,27 +1154,28 @@ impl Filterer {
         dst_key: &str,
         size: Option<u64>,
     ) -> anyhow::Result<ObjectOutcome> {
-        if !self.cfg.dry_run && self.overwrites_source(dst_key) {
+        if !self.run.cfg.dry_run && self.overwrites_source(dst_key) {
             anyhow::bail!(
                 "refusing to write {} over a source object: pick a destination that does not \
                  overlap the source",
-                self.dst.display(dst_key)
+                self.run.dst.display(dst_key)
             );
         }
-        if !self.cfg.dry_run && !self.dst.is_s3() && is_special_file(Path::new(dst_key)) {
+        if !self.run.cfg.dry_run && !self.run.dst.is_s3() && is_special_file(Path::new(dst_key)) {
             anyhow::bail!(
                 "refusing to replace {}: it is not a regular file",
-                self.dst.display(dst_key)
+                self.run.dst.display(dst_key)
             );
         }
 
         // `dry_run` selects the destination, not the mode: both it and the real
         // run take the same `select_mode` and the same retry, so the preview
         // cannot reach a different verdict.
-        let dry_run = self.cfg.dry_run;
+        let dry_run = self.run.cfg.dry_run;
 
-        match self.cfg.select_mode(size) {
+        match self.run.cfg.select_mode(size) {
             Mode::Stream => {
+                let _memory = self.reserve_stream().await;
                 if dry_run {
                     self.process_dry_run_stream(src_key).await
                 } else {
@@ -1052,7 +1186,15 @@ impl Filterer {
                 // `None` when the fetch itself failed: `copy_unparsable` then
                 // re-reads the source rather than writing a payload this arm
                 // invented, which would truncate the destination to zero bytes.
-                let (bytes, result) = match self.buffer_eval(src_key).await {
+                let size = size.unwrap_or(self.run.cfg.processing.stream_threshold_bytes);
+                // The object, and its output in a buffer that doubles as it grows.
+                let compressed = self
+                    .run
+                    .memory
+                    .compressed
+                    .reserve(size.saturating_mul(3))
+                    .await;
+                let (bytes, result) = match self.buffer_eval(src_key, size).await {
                     Ok((bytes, evaluated)) => (Some(bytes), evaluated),
                     Err(e) => (None, Err(e)),
                 };
@@ -1061,8 +1203,10 @@ impl Filterer {
                     // `max_object_bytes` caps buffer-mode memory, and stream
                     // mode has no such cap.
                     Err(CoreError::ObjectTooLarge { limit })
-                        if self.cfg.on_object_too_large == OnObjectTooLarge::Stream =>
+                        if self.run.cfg.on_object_too_large == OnObjectTooLarge::Stream =>
                     {
+                        drop((bytes, compressed));
+                        let _memory = self.reserve_stream().await;
                         progress!(
                             stderr,
                             "  note: {} exceeds max_object_bytes ({limit}); \
@@ -1086,7 +1230,7 @@ impl Filterer {
                             // classified so a preview reports the unrecognized
                             // objects the real run would copy or skip.
                             if matches!(outcome, Outcome::Unrecognized) {
-                                self.metrics.add_unrecognized_objects(1);
+                                self.run.metrics.add_unrecognized_objects(1);
                             }
                             ObjectOutcome::DryRun
                         } else {
@@ -1107,7 +1251,7 @@ impl Filterer {
                         };
                         // Past the `put`, as `Pipeline::process_buffer` does it:
                         // a failed write must leave the records uncounted.
-                        tally.commit(&self.metrics, &self.engine);
+                        tally.commit(&self.run.metrics, &self.run.engine);
                         Ok(object_outcome)
                     }
                 }
@@ -1121,15 +1265,15 @@ impl Filterer {
     /// is folded back.
     async fn process_dry_run_stream(&self, src_key: &str) -> anyhow::Result<ObjectOutcome> {
         let reader = self
-            .store(&self.src)
-            .get_stream(self.src.bucket(), src_key)
+            .store(&self.run.src)
+            .get_stream(self.run.src.bucket(), src_key)
             .await?;
 
         let scratch = Metrics::default();
         let outcome = stream_run(
             reader,
-            &self.engine,
-            &self.cfg.processing,
+            &self.run.engine,
+            &self.run.cfg.processing,
             &scratch,
             &DiscardStore,
             "",
@@ -1140,13 +1284,15 @@ impl Filterer {
         // Folded back before `?`: a failed object still read its bytes. The
         // record counters cannot leak — `stream_run` commits past its upload check.
         let snapshot = scratch.snapshot_and_reset();
-        self.metrics.add_bytes_in(snapshot.bytes_in);
-        self.metrics.add_records_in(snapshot.records_in);
-        self.metrics.add_records_kept(snapshot.records_kept);
-        self.metrics.add_records_dropped(snapshot.records_dropped);
-        self.metrics.add_parse_errors(snapshot.parse_errors);
+        self.run.metrics.add_bytes_in(snapshot.bytes_in);
+        self.run.metrics.add_records_in(snapshot.records_in);
+        self.run.metrics.add_records_kept(snapshot.records_kept);
+        self.run
+            .metrics
+            .add_records_dropped(snapshot.records_dropped);
+        self.run.metrics.add_parse_errors(snapshot.parse_errors);
         for (rule, n) in &snapshot.rule_drops {
-            self.metrics.record_rule_drops(rule, *n);
+            self.run.metrics.record_rule_drops(rule, *n);
         }
 
         let outcome = match outcome {
@@ -1157,23 +1303,23 @@ impl Filterer {
             Err(e) => return Err(e.into()),
         };
         if matches!(outcome, Outcome::Unrecognized) {
-            self.metrics.add_unrecognized_objects(1);
+            self.run.metrics.add_unrecognized_objects(1);
         }
         Ok(ObjectOutcome::DryRun)
     }
 
     async fn process_stream(&self, src_key: &str, dst_key: &str) -> anyhow::Result<ObjectOutcome> {
         let reader = self
-            .store(&self.src)
-            .get_stream(self.src.bucket(), src_key)
+            .store(&self.run.src)
+            .get_stream(self.run.src.bucket(), src_key)
             .await?;
         let outcome = match stream_run(
             reader,
-            &self.engine,
-            &self.cfg.processing,
-            &self.metrics,
-            self.store(&self.dst),
-            self.dst.bucket(),
+            &self.run.engine,
+            &self.run.cfg.processing,
+            &self.run.metrics,
+            self.store(&self.run.dst),
+            self.run.dst.bucket(),
             dst_key,
         )
         .await
@@ -1189,7 +1335,7 @@ impl Filterer {
         };
 
         match outcome {
-            Outcome::Written(None) => Ok(ObjectOutcome::Written(self.dst.display(dst_key))),
+            Outcome::Written(None) => Ok(ObjectOutcome::Written(self.run.dst.display(dst_key))),
             // `stream_run` aborted the upload: nothing landed at `dst_key`.
             Outcome::NothingKept => Ok(ObjectOutcome::NothingKept),
             // The upload is already aborted. Hand the policy no bytes: it decides
@@ -1206,7 +1352,7 @@ impl Filterer {
     /// `Pipeline::copies_unparsable`'s counterpart, sharing the same
     /// [`CoreError::is_unparsable_source`] classification.
     fn copies_unparsable(&self, e: &CoreError) -> bool {
-        self.cfg.on_parse_error == OnParseError::Copy && e.is_unparsable_source()
+        self.run.cfg.on_parse_error == OnParseError::Copy && e.is_unparsable_source()
     }
 
     /// Fail-open copy of an object that could not be parsed. `bytes` is the
@@ -1227,14 +1373,14 @@ impl Filterer {
             printable(&error.to_string())
         );
         if dry_run {
-            self.metrics.add_objects_copied_unparsed(1);
+            self.run.metrics.add_objects_copied_unparsed(1);
             return Ok(ObjectOutcome::DryRun);
         }
         let at = match bytes {
             Some(b) => self.put(dst_key, b).await?,
             None => self.stream_copy(src_key, dst_key).await?,
         };
-        self.metrics.add_objects_copied_unparsed(1);
+        self.run.metrics.add_objects_copied_unparsed(1);
         Ok(ObjectOutcome::Copied(at, CopyReason::Unparsed))
     }
 
@@ -1249,9 +1395,9 @@ impl Filterer {
         dst_key: &str,
         bytes: Option<Bytes>,
     ) -> anyhow::Result<ObjectOutcome> {
-        match self.cfg.on_unrecognized {
+        match self.run.cfg.on_unrecognized {
             OnUnrecognizedObject::Copy => {
-                self.metrics.add_unrecognized_objects(1);
+                self.run.metrics.add_unrecognized_objects(1);
                 let at = match bytes {
                     Some(b) => self.put(dst_key, b).await?,
                     None => self.stream_copy(src_key, dst_key).await?,
@@ -1259,7 +1405,7 @@ impl Filterer {
                 Ok(ObjectOutcome::Copied(at, CopyReason::Unrecognized))
             }
             OnUnrecognizedObject::Skip => {
-                self.metrics.add_unrecognized_objects(1);
+                self.run.metrics.add_unrecognized_objects(1);
                 Ok(ObjectOutcome::Skipped)
             }
             OnUnrecognizedObject::Error => anyhow::bail!(
@@ -1272,21 +1418,42 @@ impl Filterer {
     /// holding it in memory — `Pipeline::stream_copy`'s counterpart.
     async fn stream_copy(&self, src_key: &str, dst_key: &str) -> anyhow::Result<String> {
         let reader = self
-            .store(&self.src)
-            .get_stream(self.src.bucket(), src_key)
+            .store(&self.run.src)
+            .get_stream(self.run.src.bucket(), src_key)
             .await?;
-        self.store(&self.dst)
-            .put_stream(self.dst.bucket(), dst_key, reader, GZIP_META)
+        self.store(&self.run.dst)
+            .put_stream(self.run.dst.bucket(), dst_key, reader, GZIP_META)
             .await?;
-        Ok(self.dst.display(dst_key))
+        Ok(self.run.dst.display(dst_key))
     }
 
     async fn put(&self, dst_key: &str, bytes: Bytes) -> anyhow::Result<String> {
-        self.store(&self.dst)
-            .put(self.dst.bucket(), dst_key, bytes, GZIP_META)
+        self.store(&self.run.dst)
+            .put(self.run.dst.bucket(), dst_key, bytes, GZIP_META)
             .await?;
-        Ok(self.dst.display(dst_key))
+        Ok(self.run.dst.display(dst_key))
     }
+}
+
+/// Finished objects that may wait for an earlier one before their line is printed.
+const MAX_UNREPORTED: usize = 1024;
+
+async fn filter_object(
+    f: Filterer,
+    index: usize,
+    single_dst: Option<String>,
+) -> anyhow::Result<ObjectOutcome> {
+    let obj = &f.run.objects[index];
+    if !obj.name_is_utf8 {
+        anyhow::bail!("the file name is not valid UTF-8: rename the file to filter it");
+    }
+    // An unsafe `rel` fails this object like any other error: never a silent
+    // skip, never a stop, and it still drives the non-zero exit code.
+    let dst_key = match single_dst {
+        Some(key) => key,
+        None => batch_dest_key(&f.run.dst, obj.rel())?,
+    };
+    f.process(&obj.fetch, &dst_key, obj.size).await
 }
 
 async fn cmd_filter(
@@ -1294,6 +1461,8 @@ async fn cmd_filter(
     dest: &str,
     rules_uri: &str,
     settings_path: Option<&Path>,
+    concurrency: u8,
+    max_memory_mib: u32,
 ) -> anyhow::Result<()> {
     let cfg = FilterConfig::resolve(settings_path)?;
     let src = Location::parse(source)?;
@@ -1319,7 +1488,7 @@ async fn cmd_filter(
         Some(p) => vec![SrcObject {
             fetch: p.to_string_lossy().into_owned(),
             name_is_utf8: p.to_str().is_some(),
-            rel: String::new(),
+            rel: Rel::Own(String::new()),
             size: std::fs::metadata(p).ok().map(|m| m.len()),
         }],
         None => enumerate(&src, &cfg.keys, &s3).await?,
@@ -1338,79 +1507,64 @@ async fn cmd_filter(
         None => None,
     };
 
-    let sources = objects
-        .iter()
-        .filter_map(|o| same_store_id(&src, &dst, &o.fetch))
-        .collect();
-    let source_entries = if src.is_s3() || dst.is_s3() {
-        HashSet::new()
-    } else {
-        objects
-            .iter()
-            .filter_map(|o| local_entry_id(&o.fetch))
-            .collect()
-    };
+    let (mut source_paths, mut source_entries) = (HashSet::new(), HashSet::new());
+    if !src.is_s3() && !dst.is_s3() {
+        for o in &objects {
+            source_paths.insert(resolve_local(Path::new(&o.fetch)));
+            source_entries.extend(local_entry_id(&o.fetch));
+        }
+    }
 
-    let mut f = Filterer {
+    let run = Arc::new(Run {
         engine,
         cfg,
         metrics: Metrics::default(),
         src,
         dst,
-        sources,
+        objects,
+        source_paths,
         source_entries,
-        local: LocalObjectStore::default(),
         s3,
-    };
+        memory: MemoryBudget::new(max_memory_mib),
+    });
 
     let (mut written, mut fully_dropped, mut copied, mut skipped) =
         (0usize, 0usize, 0usize, 0usize);
     // A failing object must not abandon the objects after it: the run continues
     // and every failure is reported together at the end with a non-zero exit.
     let mut failures: Vec<(String, String)> = Vec::new();
-    let mut taken: HashSet<FileId> = HashSet::new();
 
-    for obj in &objects {
-        let dst_key = match &single_dst {
-            _ if !obj.name_is_utf8 => Err(anyhow::anyhow!(
-                "the file name is not valid UTF-8: rename the file to filter it"
-            )),
-            Some(key) => Ok(key.clone()),
-            None => batch_dest_key(&f.dst, &obj.rel),
+    let slots = Arc::new(Semaphore::new(concurrency.into()));
+    let written_files = Arc::default();
+    #[allow(clippy::async_yields_async)]
+    let started = futures_util::stream::iter(0..run.objects.len()).then(|i| {
+        let (run, slots) = (Arc::clone(&run), Arc::clone(&slots));
+        let single_dst = single_dst.clone();
+        let local = LocalObjectStore {
+            source: (!run.src.is_s3()).then(|| PathBuf::from(&run.objects[i].fetch)),
+            written: Arc::clone(&written_files),
         };
+        async move {
+            let slot = slots.acquire_owned().await;
+            tokio::spawn(async move {
+                let _slot = slot;
+                filter_object(Filterer { run, local }, i, single_dst).await
+            })
+        }
+    });
+    // Results come in listing order; only `slots` limits what runs.
+    let mut outcomes = std::pin::pin!(started.buffered(MAX_UNREPORTED).enumerate());
+
+    while let Some((i, outcome)) = outcomes.next().await {
+        let obj = &run.objects[i];
         // The single-file path has no relative key; name the object by what
         // was fetched instead.
         let label = printable(if single_dst.is_some() {
             obj.fetch.as_str()
         } else {
-            obj.rel.as_str()
+            obj.rel()
         });
-
-        // An unsafe `rel` fails this object like any other error: never a silent
-        // skip, never a stop, and it still drives the non-zero exit code.
-        let outcome = match dst_key {
-            Ok(dst_key)
-                if !f.dst.is_s3()
-                    && file_id(Path::new(&dst_key)).is_some_and(|id| taken.contains(&id)) =>
-            {
-                Err(anyhow::anyhow!(
-                    "refusing to write {} over another object of this run: the destination \
-                     treats both names as the same file",
-                    f.dst.display(&dst_key)
-                ))
-            }
-            Ok(dst_key) => {
-                f.local.source = (!f.src.is_s3()).then(|| PathBuf::from(&obj.fetch));
-                let outcome = f.process(&obj.fetch, &dst_key, obj.size).await;
-                if let Ok(ObjectOutcome::Written(_) | ObjectOutcome::Copied(..)) = &outcome
-                    && !f.dst.is_s3()
-                {
-                    taken.extend(file_id(Path::new(&dst_key)));
-                }
-                outcome
-            }
-            Err(e) => Err(e),
-        };
+        let outcome = outcome.unwrap_or_else(|e| Err(e.into()));
 
         match outcome {
             Ok(ObjectOutcome::Written(at)) => {
@@ -1448,14 +1602,14 @@ async fn cmd_filter(
         }
     }
 
-    let snap = f.metrics.snapshot_and_reset();
-    if f.cfg.dry_run {
+    let snap = run.metrics.snapshot_and_reset();
+    if run.cfg.dry_run {
         // Unrecognized and unparsable objects are the ones a real run does not filter.
         progress!(
             stdout,
             "dry run: {} object(s) evaluated ({} unrecognized, {} unparsable, {} failed), \
              nothing written",
-            objects.len(),
+            run.objects.len(),
             snap.unrecognized_objects,
             snap.objects_copied_unparsed,
             failures.len()
@@ -1465,7 +1619,7 @@ async fn cmd_filter(
             stdout,
             "processed {} object(s): {written} written, {fully_dropped} fully dropped, \
              {copied} copied verbatim, {skipped} skipped, {} failed",
-            objects.len(),
+            run.objects.len(),
             failures.len()
         );
     }
@@ -1489,7 +1643,11 @@ async fn cmd_filter(
         for (label, err) in &failures {
             progress!(stderr, "  {label}: {err}");
         }
-        anyhow::bail!("{} of {} object(s) failed", failures.len(), objects.len());
+        anyhow::bail!(
+            "{} of {} object(s) failed",
+            failures.len(),
+            run.objects.len()
+        );
     }
     Ok(())
 }
@@ -1661,7 +1819,7 @@ fn init_tracing() {
         .init();
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     init_tracing();
@@ -1682,7 +1840,19 @@ async fn main() -> anyhow::Result<()> {
             dest,
             rules,
             settings,
-        } => cmd_filter(&source, &dest, &rules, settings.as_deref()).await,
+            concurrency,
+            max_memory_mib,
+        } => {
+            cmd_filter(
+                &source,
+                &dest,
+                &rules,
+                settings.as_deref(),
+                concurrency,
+                max_memory_mib,
+            )
+            .await
+        }
         Command::ValidateSettings { path } => cmd_validate_settings(path.as_deref()).await,
     };
 
@@ -1757,16 +1927,6 @@ mod tests {
     fn location_refuses_an_empty_string() {
         assert!(Location::parse("").is_err());
         assert!(!Location::parse(".").unwrap().is_s3());
-    }
-
-    #[test]
-    fn s3_objects_collide_only_within_one_bucket() {
-        let loc = |s| Location::parse(s).unwrap();
-        let (src, same, other) = (loc("s3://b/n/"), loc("s3://b/n/sub/"), loc("s3://c/n/sub/"));
-        let key = "n/sub/f.json.gz";
-        assert_eq!(same_store_id(&src, &same, key), Some(key.into()));
-        assert_eq!(same_store_id(&src, &other, key), None);
-        assert_eq!(same_store_id(&src, &loc("/tmp"), key), None);
     }
 
     #[cfg(unix)]
@@ -1924,11 +2084,11 @@ mod tests {
         let target = dir.join("target");
         let out = dir.join("out.json.gz");
         std::fs::write(&target, b"keep").unwrap();
-        std::os::unix::fs::symlink(
-            &target,
-            dir.join(format!("out.json.gz.{}.partial", std::process::id())),
-        )
-        .unwrap();
+        // The counter is shared with the tests that run at the same time.
+        for n in 0..256 {
+            let name = format!("out.json.gz.{}-{n}.partial", std::process::id());
+            std::os::unix::fs::symlink(&target, dir.join(name)).unwrap();
+        }
 
         LocalObjectStore::default()
             .put("", out.to_str().unwrap(), Bytes::from_static(b"new"), META)
@@ -1999,7 +2159,7 @@ mod tests {
         collect_local(&dir, &dir, &keys, &mut out).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
-        let mut rels: Vec<_> = out.iter().map(|o| o.rel.as_str()).collect();
+        let mut rels: Vec<_> = out.iter().map(|o| o.rel()).collect();
         rels.sort_unstable();
         assert_eq!(rels, ["a/b.json.gz", "a\\b.json.gz"]);
     }
@@ -2027,7 +2187,7 @@ mod tests {
         collect_local(&dir, &dir, &keys, &mut out).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
-        let rels: Vec<_> = out.iter().map(|o| o.rel.as_str()).collect();
+        let rels: Vec<_> = out.iter().map(|o| o.rel()).collect();
         assert_eq!(rels, ["a.json.gz"]);
     }
 

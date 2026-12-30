@@ -1043,6 +1043,7 @@ dependencies = [
  "cloudtrail-rs-aws",
  "cloudtrail-rs-core",
  "flate2",
+ "futures-util",
  "serde_json",
  "tokio",
  "tracing-subscriber",

@@ -130,7 +130,7 @@ With a destination **inside** the source (`filter ./logs ./logs/filtered`), a se
 
 A new local output file gets the permissions of its local source file, limited by the umask, as with `cp`. A file that is replaced keeps its own. Directories, and files read from S3, get the umask default, so restrict the destination directory yourself if the logs are sensitive.
 
-It also **refuses to write two objects of one run to the same local file**, which happens on a case-insensitive disk (the macOS and Windows default) when two names differ only in case. The first is kept, the second is listed as failed, and the exit code is non-zero. A dry run does not detect this. A local destination that is a pipe, socket or device (`/dev/null`) is refused too, because writing replaces it.
+It also **refuses to write two objects of one run to the same local file**, which happens on a case-insensitive disk (the macOS and Windows default) when two names differ only in case. One is kept, the others are listed as failed, and the exit code is non-zero. A dry run does not detect this. A local destination that is a pipe, socket or device (`/dev/null`) is refused too, because writing replaces it.
 
 ### `--settings`: filter the way the deployment filters
 
@@ -153,9 +153,24 @@ Pass the deployment's settings document and a backfill selects and processes exa
 | `behavior.on_object_too_large`                     | `stream` (default) \| `error` for an object whose body exceeds `processing.max_object_bytes`. `stream` re-runs it through stream mode, which has no size cap and filters it normally.                                                                                                                                                 |
 | `{source,destination,rules}.expected_bucket_owner` | Sent as `ExpectedBucketOwner` on S3 requests for `source`, `dest` and an `s3://` `--rules`. S3 rejects the request if another account owns the bucket. `validate` and `test` take no settings; pass them [`--expected-bucket-owner`](#--expected-bucket-owner-account_id).                                                                                                                |
 
-Ignored, because the command line already says it or there is no Lambda around it: the rest of `destination.*` (`dest` is the destination) and `rules.*` (`--rules` is), `sqs.*`, `processing.object_concurrency` (`filter` processes one object at a time), `behavior.on_config_error`, `behavior.partial_batch_failures`, `behavior.on_missing_object`, `observability.*`.
+Ignored, because the command line already says it or there is no Lambda around it: the rest of `destination.*` (`dest` is the destination) and `rules.*` (`--rules` is), `sqs.*`, `processing.object_concurrency` ([`--concurrency`](#speed-and-memory) replaces it), `behavior.on_config_error`, `behavior.partial_batch_failures`, `behavior.on_missing_object`, `observability.*`.
 
 The document goes through the same `Settings::from_parts` validation `validate-settings` and the Lambdas run, `CT_*` overrides included. So `source.allowed_buckets`, `destination.bucket` and `rules.uri` must be set and valid (`rules.uri` needs a scheme), even though `filter` does not use the last two.
+
+### Speed and memory
+
+`filter` processes several objects at once. Output, failures and the summary keep the order of the listing.
+
+| Option                   | Default | Effect                                                                                                                                              |
+| ------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--concurrency <N>`      | 16      | Most objects processed at once, 1 to 64.                                                                                                            |
+| `--max-memory-mib <MIB>` | 512     | Approximate memory for object data, 64 to 1048576. An object waits until its share is free; one that needs more than the whole amount runs alone. |
+
+- **Many small S3 objects**, the usual case: time goes to waiting for S3, so raise `--concurrency`.
+- **Large objects:** time goes to memory and CPU, so raise `--max-memory-mib` if the machine has it.
+- **Little memory:** lower `--max-memory-mib`, or set `processing.mode: stream`, which needs about `multipart_part_bytes` + 8 MiB per object whatever its size.
+
+The amount covers object data only. The program itself and the list of source keys come on top: about 250 MiB for 1 million keys. Split a larger backfill by prefix, such as one day or region per run.
 
 ### Failures
 

@@ -218,7 +218,7 @@ const MAX_DEFLATE_RATIO: usize = 1032;
 /// ISIZE is attacker-controlled and only describes the last member, so it is
 /// clamped by both the configured cap and what `input`'s length can physically
 /// expand to; a wrong hint costs a realloc, never correctness.
-fn decompressed_size_hint(input: &[u8], max_object_bytes: u64) -> usize {
+pub fn decompressed_size_hint(input: &[u8], max_object_bytes: u64) -> usize {
     let Some(trailer) = input.get(input.len().wrapping_sub(4)..) else {
         return 0;
     };
