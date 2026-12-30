@@ -112,14 +112,16 @@ pub fn parse_path(s: &str) -> Result<Path, PathParseError> {
     Ok(Path { segments })
 }
 
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
                 | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
                 | '\u{feff}'
         )
 }
@@ -302,10 +304,19 @@ mod tests {
             "error\u{200b}Code",
             "\u{feff}errorCode",
             "error\nCode",
+            "error\u{2066}Code",
+            "error\u{61c}Code",
+            "error\u{2028}Code",
         ] {
             assert!(parse_path(bad).is_err(), "{bad:?} must be rejected");
         }
-        for good in ["aws:tag/my key", "a.b c[0].d", "clé"] {
+        for good in [
+            "aws:tag/my key",
+            "a.b c[0].d",
+            "clé",
+            "cle\u{301}",
+            "❤\u{fe0f}",
+        ] {
             assert!(parse_path(good).is_ok(), "{good:?} must be accepted");
         }
     }

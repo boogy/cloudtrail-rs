@@ -551,6 +551,13 @@ async fn cmd_validate(
                 rule.name
             );
         }
+        for (field, value) in rule_set.suspicious_values(rule_idx) {
+            progress!(
+                stderr,
+                "warning: rule {:?}: value {value:?} for {field:?} has stray whitespace, a final newline or an invisible character: it may never match, and with negate always match",
+                rule.name
+            );
+        }
     }
 
     let unindexed = engine.always_rules().len();

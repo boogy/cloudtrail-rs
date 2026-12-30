@@ -951,9 +951,8 @@ impl Settings {
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Settings, ConfigError> {
         let mut doc: Document = match bytes {
-            Some(b) => {
-                serde_yaml_ng::from_slice(b).map_err(|e| ConfigError::Parse(e.to_string()))?
-            }
+            Some(b) => serde_yaml_ng::from_slice(super::strip_bom(b))
+                .map_err(|e| ConfigError::Parse(e.to_string()))?,
             None => Document::default(),
         };
         doc.apply_env(env)?;
