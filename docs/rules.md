@@ -93,9 +93,9 @@ rules:
 | `matches[].absent` | `true`: the field must resolve to nothing (missing, `null`, or a non-scalar). `false`: it must resolve to a scalar. The only way to express "this field was never set" — inexpressible in v1. A misspelled `field` also resolves to nothing, so with `true` it widens the drop. |
 | `matches[].negate` | Optional, default `false`. Inverts this one condition before the rule ANDs it with the others. A missing field makes a negated condition **true**, so a misspelled `field` widens the drop. Add `absent: false` on the same field to require it.                                |
 
-Exactly one of `regex` / `equals` / `any_of` / `absent` must be set per match; zero or more than one is a validation error at load, same tier as an uncompilable or empty regex or an empty `matches` list. So is a path segment that starts or ends with whitespace or has an invisible character.
+Exactly one of `regex` / `equals` / `any_of` / `absent` must be set per match; zero or more than one is a validation error at load, same tier as an uncompilable or empty regex or an empty `matches` list. So is a path segment that starts or ends with whitespace or has a control or invisible formatting character, such as a zero-width space. `validate` warns about the same in `equals` and `any_of` values, and about a `regex` with an invisible character, a final newline (`regex: |`), or whitespace before `^` or after `$`.
 
-In both schema versions, a YAML tag such as `!disabled` or `!not` on the document or in `rules` is an error: YAML parsers accept it, but it would have no effect. Quote text that starts with `!`. A file cut off between two rules is still valid YAML, so check the rule count that `validate` prints.
+In both schema versions, a YAML tag that starts with a single `!`, such as `!disabled` or `!not`, on the document or in `rules` is an error: YAML parsers accept it, but it would have no effect. Other tag forms (`!!not`, `!<not>`) are ignored without an error. Quote text that starts with `!`. A file cut off between two rules is still valid YAML, so check the rule count that `validate` prints.
 
 ### A worked reference
 

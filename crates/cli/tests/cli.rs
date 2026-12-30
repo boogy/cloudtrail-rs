@@ -2055,6 +2055,46 @@ fn validate_rejects_a_max_unindexed_above_100() {
 }
 
 #[test]
+fn validate_warns_about_values_with_stray_characters() {
+    let path = temp_path("validate-stray.yaml");
+    std::fs::write(
+        &path,
+        b"version: 2.0.0\nrules:\n  - name: NotProd\n    matches:\n      - field: eventName\n        equals: Decrypt\n      - field: userIdentity.userName\n        regex: |\n          ^prod$\n        negate: true\n",
+    )
+    .unwrap();
+
+    let assert = Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate")
+        .arg(&path)
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(
+        stderr.contains(r#"rule "NotProd": value "^prod$\n" for "userIdentity.userName""#),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("warning").count(), 1, "{stderr}");
+}
+
+#[test]
+fn validate_settings_accepts_a_leading_byte_order_mark() {
+    let path = temp_path("settings-bom.yaml");
+    std::fs::write(
+        &path,
+        b"\xEF\xBB\xBFsource:\n  allowed_buckets: [src]\ndestination:\n  bucket: dst\nrules:\n  uri: file:///rules.yaml\n",
+    )
+    .unwrap();
+
+    Command::cargo_bin("cloudtrail-rs")
+        .unwrap()
+        .arg("validate-settings")
+        .arg(&path)
+        .assert()
+        .success();
+}
+
+#[test]
 fn validate_warns_about_a_rule_with_only_negated_conditions() {
     let path = temp_path("validate-unanchored.yaml");
     std::fs::write(

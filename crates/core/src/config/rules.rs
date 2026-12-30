@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use regex::RegexBuilder;
+use regex_syntax::ast::{AssertionKind, Ast, LiteralKind};
 use serde_yaml_ng::Value;
 
 use crate::error::ConfigError;
@@ -160,6 +161,7 @@ impl RuleSet {
     /// list (which would vacuously match, and drop, every record), or a `!tag`
     /// on the document or anywhere in `rules`.
     pub fn parse(bytes: &[u8]) -> Result<RuleSet, ConfigError> {
+        let bytes = super::strip_bom(bytes);
         let raw: Value =
             serde_yaml_ng::from_slice(bytes).map_err(|e| ConfigError::Parse(e.to_string()))?;
         let root_tag = match &raw {
@@ -307,6 +309,30 @@ impl RuleSet {
         })
     }
 
+    /// The rule's values that look mistyped: outer whitespace or an invisible character in
+    /// `equals`/`any_of`; in a `regex`, an invisible character, a final newline, or whitespace
+    /// before `^` or after `$`. Legal, but they seldom match.
+    pub fn suspicious_values(&self, rule_idx: usize) -> Vec<(&str, &str)> {
+        let Some(rule) = self.rules.get(rule_idx) else {
+            return Vec::new();
+        };
+        rule.matches
+            .iter()
+            .flat_map(|m| {
+                let (values, is_odd): (&[String], fn(&str) -> bool) = match &m.op {
+                    MatchOp::Regex(p) => (std::slice::from_ref(p), is_suspicious_regex),
+                    MatchOp::Equals(s) => (std::slice::from_ref(s), has_stray_characters),
+                    MatchOp::AnyOf(v) => (v, has_stray_characters),
+                    MatchOp::Absent(_) => (&[], has_stray_characters),
+                };
+                values
+                    .iter()
+                    .filter(move |v| is_odd(v))
+                    .map(|v| (m.field.as_str(), v.as_str()))
+            })
+            .collect()
+    }
+
     /// Describe the rule's `eventSource`/`eventName` conditions for
     /// diagnostics, or `None` if it has neither. Lets the CLI's `validate` stay
     /// out of `Match` internals, which differ between schema versions.
@@ -356,6 +382,48 @@ fn find_tag(v: &Value) -> Option<String> {
             .iter()
             .find_map(|(k, v)| find_tag(k).or_else(|| find_tag(v))),
         _ => None,
+    }
+}
+
+fn has_stray_characters(s: &str) -> bool {
+    s.trim() != s || s.chars().any(crate::filter::path::is_invisible)
+}
+
+fn is_suspicious_regex(pattern: &str) -> bool {
+    pattern
+        .chars()
+        .any(|c| crate::filter::path::is_invisible(c) && !c.is_whitespace())
+        || regex_syntax::ast::parse::Parser::new()
+            .parse(pattern)
+            .is_ok_and(|ast| {
+                matches!(&ast, Ast::Concat(c) if c.asts.last().is_some_and(|a| stray_space(a) == Some('\n')))
+                    || has_space_at_anchor(&ast)
+            })
+}
+
+/// The character, if `ast` is whitespace typed as itself (so not escaped, classed or `(?x)`).
+fn stray_space(ast: &Ast) -> Option<char> {
+    match ast {
+        Ast::Literal(l) if l.kind == LiteralKind::Verbatim && l.c.is_whitespace() => Some(l.c),
+        _ => None,
+    }
+}
+
+fn has_space_at_anchor(ast: &Ast) -> bool {
+    // A newline is left out: `(?m)` can match one next to an anchor.
+    let space = |a: &Ast| stray_space(a).is_some_and(|c| c != '\n');
+    let anchor = |a: &Ast, kind| matches!(a, Ast::Assertion(x) if x.kind == kind);
+    match ast {
+        Ast::Concat(c) => {
+            c.asts.windows(2).any(|w| {
+                (space(&w[0]) && anchor(&w[1], AssertionKind::StartLine))
+                    || (anchor(&w[0], AssertionKind::EndLine) && space(&w[1]))
+            }) || c.asts.iter().any(has_space_at_anchor)
+        }
+        Ast::Alternation(a) => a.asts.iter().any(has_space_at_anchor),
+        Ast::Group(g) => has_space_at_anchor(&g.ast),
+        Ast::Repetition(r) => has_space_at_anchor(&r.ast),
+        _ => false,
     }
 }
 
@@ -868,6 +936,73 @@ rules:
             let doc = V2.replace("\"Decrypt\"", value);
             assert!(RuleSet::parse(doc.as_bytes()).is_ok(), "{doc}");
         }
+    }
+
+    #[test]
+    fn reports_values_that_look_mistyped() {
+        let doc = |op: &str| {
+            format!(
+                "version: 2.0.0\nrules:\n  - name: R\n    matches:\n      - field: a\n        {op}\n"
+            )
+        };
+        for (op, count) in [
+            ("equals: prod", 0),
+            ("equals: my prod", 0),
+            ("equals: \"prod \"", 1),
+            ("equals: |\n          prod", 1),
+            ("equals: \"prod\\u200b\"", 1),
+            ("any_of: [a, \" b\", \"c\\n\"]", 2),
+            ("regex: ^prod$", 0),
+            ("regex: '^prod$| ^admin$'", 1),
+            ("regex: >-\n          ^prod$|\n          ^admin$", 1),
+            ("regex: '(^a$ )'", 1),
+            ("regex: '^a$ |^b$'", 1),
+            ("regex: '(?i) ^a$'", 1),
+            ("regex: '( ^a)'", 1),
+            ("regex: '(?i:^a$ )'", 1),
+            ("regex: '(?m)^a$ '", 1),
+            ("regex: '(?x) ^a$| ^b$'", 0),
+            ("regex: '(?x: ^a$ | ^b$ )'", 0),
+            ("regex: '(?x)(?-x) ^a'", 1),
+            ("regex: '[|] ^'", 1),
+            ("regex: '[$ )]'", 0),
+            ("regex: '^a[|] b$'", 0),
+            ("regex: '^a\\$ |b'", 0),
+            ("regex: '^a$|\\ ^b'", 0),
+            ("regex: '( |^)a'", 0),
+            ("regex: '(^| )a($| )'", 0),
+            ("regex: '^(a| b)$'", 0),
+            ("regex: '(?m)a$\\n^b'", 0),
+            ("regex: \"(?m)a$\\n^b\"", 0),
+            ("regex: |-\n          ^a$|\n          ^b$", 0),
+            ("regex: '^a ?$'", 0),
+            ("regex: |\n          ^prod$", 1),
+            ("regex: |-\n          ^prod$", 0),
+            ("regex: |\n          (?x) ^prod$", 0),
+            ("regex: |\n          (?ix)\n          ^prod$ # note", 0),
+            ("regex: |\n          (?x: ^prod$ )", 1),
+            ("regex: \"^prod$ \"", 1),
+            ("regex: \"^prod$\\t\"", 1),
+            ("regex: \" ^prod$\"", 1),
+            ("regex: \"^pr\\u200bod$\"", 1),
+            ("regex: '^a\\\\$ '", 1),
+            ("regex: '^a\\$ '", 0),
+            ("regex: '^a[$] '", 0),
+            ("regex: 'a$|b '", 0),
+            ("regex: '^prod '", 0),
+            ("regex: '(?x) ^prod$ '", 0),
+            ("regex: \"(?x)\\n\\t^prod$\"", 0),
+            ("regex: '^pr\\x{200b}od$'", 0),
+        ] {
+            let rules = RuleSet::parse(doc(op).as_bytes()).expect(op);
+            assert_eq!(rules.suspicious_values(0).len(), count, "{op}");
+        }
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_ignored() {
+        let doc = b"\xEF\xBB\xBFversion: 1.0.0\nrules: []\n";
+        assert!(RuleSet::parse(doc).is_ok());
     }
 
     #[test]

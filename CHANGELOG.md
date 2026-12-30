@@ -128,6 +128,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
 - **A `!tag` in a rules file is refused.** `!disabled` on a rule or `!not` on a value was ignored without a message, so the rule stayed active or matched the opposite of what it said. **Run `validate` before you upgrade:** a deployed file with such a tag no longer loads, and the default `on_config_error: open` then delivers every log unfiltered. Quote text that starts with `!`.
 - **A v2 field path with outer whitespace or an invisible character is refused.** No record has such a field, so `absent: true` or `negate: true` on it was always true and dropped more records than intended. The upgrade note above applies here too.
+- **`validate` warns about a value that looks mistyped**: whitespace around it or an invisible character in `equals` or `any_of`, or a `regex` with an invisible character, a final newline (as with `regex: |`), or whitespace before `^` or after `$`. Such a value may never match, so with `negate: true` the rule dropped the records it was meant to keep.
 
 ### Added
 
@@ -170,6 +171,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A source archive built inside another git repository reports its own version**, not that repository's tag and commit.
 - **A local build reports `-dirty` after an edit in any crate, the root `Cargo.toml` or `Cargo.lock`.** The build script ran again only for a commit or tag, so a rebuilt binary could name a clean version it did not match. Release builds were never affected: CI sets the version.
 - The `cli filter` dry-run summary counts the unparsable objects that a real run would copy verbatim. They were counted only as evaluated.
+- **Rules and settings files that start with a byte order mark load**, as some Windows editors write them. Most were refused with an unrelated error about several documents. **A deployed rules file that failed for this reason starts filtering after the upgrade**: check it with `validate` and `test`.
 
 ### Documentation
 
