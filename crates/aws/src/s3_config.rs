@@ -7,11 +7,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use aws_config::SdkConfig;
 use aws_sdk_s3::Client;
-use aws_smithy_types::error::display::DisplayErrorContext;
 use cloudtrail_rs_core::error::{ConfigError, error_chain};
 use cloudtrail_rs_core::model::VersionTag;
 use cloudtrail_rs_core::ports::ConfigSource;
 
+use crate::error_text::sdk_error_text;
 use crate::http_client::{CONFIG_OPERATION_TIMEOUT, config_timeouts, ring_http_client};
 
 /// Largest rules object `fetch` reads; anything bigger is an error.
@@ -64,7 +64,7 @@ impl S3ConfigSource {
             .set_expected_bucket_owner(self.expected_owner.clone())
             .send()
             .await
-            .map_err(|e| ConfigError::Source(format!("{}", DisplayErrorContext(e))))?;
+            .map_err(|e| ConfigError::Source(sdk_error_text(&e)))?;
         let etag = out
             .e_tag()
             .ok_or_else(|| ConfigError::Source("GetObject response missing ETag".to_string()))?
@@ -100,7 +100,7 @@ impl ConfigSource for S3ConfigSource {
             .set_expected_bucket_owner(self.expected_owner.clone())
             .send()
             .await
-            .map_err(|e| ConfigError::Source(format!("{}", DisplayErrorContext(e))))?;
+            .map_err(|e| ConfigError::Source(sdk_error_text(&e)))?;
         let etag = out
             .e_tag()
             .ok_or_else(|| ConfigError::Source("HeadObject response missing ETag".to_string()))?;
