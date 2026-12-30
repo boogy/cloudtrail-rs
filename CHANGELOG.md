@@ -126,6 +126,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`rules.expected_bucket_owner` is reported only where it applies.** The startup log and `cli validate-settings` showed it as an active control for `ssm://` and `file://` rules, which never send it.
 - **`cli filter` without `--settings` refuses to run while `CT_*` variables are set.** They apply only through `--settings`, so an exported `CT_SOURCE_BUCKETS`, `CT_DRY_RUN` or owner check was silently off.
 - **Dry run never writes.** With `on_config_error: open` and a failed rules load, `behavior.dry_run` still copied the object to the destination.
+- **A `!tag` in a rules file is refused.** `!disabled` on a rule or `!not` on a value was ignored without a message, so the rule stayed active or matched the opposite of what it said. **Run `validate` before you upgrade:** a deployed file with such a tag no longer loads, and the default `on_config_error: open` then delivers every log unfiltered. Quote text that starts with `!`.
+- **A v2 field path with outer whitespace or an invisible character is refused.** No record has such a field, so `absent: true` or `negate: true` on it was always true and dropped more records than intended. The upgrade note above applies here too.
 
 ### Added
 

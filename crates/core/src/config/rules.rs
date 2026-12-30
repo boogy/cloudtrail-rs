@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use regex::RegexBuilder;
+use serde_yaml_ng::Value;
 
 use crate::error::ConfigError;
 
@@ -66,7 +67,7 @@ struct WireRuleSet {
     #[serde(default)]
     meta: Option<serde_yaml_ng::Mapping>,
     #[serde(default)]
-    rules: Vec<serde_yaml_ng::Value>,
+    rules: Vec<Value>,
 }
 
 #[derive(serde::Deserialize)]
@@ -155,9 +156,21 @@ impl RuleSet {
     /// Fatal at load (returns `Err`) on: invalid/non-semver `version`, a major
     /// version other than 1 or 2, an empty, uncompilable or oversized `regex`, a
     /// malformed v2 field path (v1's has no syntax to reject — see
-    /// `validate`), a duplicate or empty rule `name`, or an empty `matches`
-    /// list (which would vacuously match, and drop, every record).
+    /// `validate`), a duplicate or empty rule `name`, an empty `matches`
+    /// list (which would vacuously match, and drop, every record), or a `!tag`
+    /// on the document or anywhere in `rules`.
     pub fn parse(bytes: &[u8]) -> Result<RuleSet, ConfigError> {
+        let raw: Value =
+            serde_yaml_ng::from_slice(bytes).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let root_tag = match &raw {
+            Value::Tagged(t) => Some(t.tag.to_string()),
+            _ => None,
+        };
+        if let Some(tag) = root_tag.or_else(|| raw.get("rules").and_then(find_tag)) {
+            return Err(ConfigError::Parse(format!(
+                "unsupported YAML tag {tag:?}: it would be ignored; quote the value if it is text"
+            )));
+        }
         let wire: WireRuleSet =
             serde_yaml_ng::from_slice(bytes).map_err(|e| ConfigError::Parse(e.to_string()))?;
 
@@ -330,6 +343,19 @@ impl RuleSet {
         } else {
             Some(parts.join(", "))
         }
+    }
+}
+
+fn find_tag(v: &Value) -> Option<String> {
+    match v {
+        // A bare `!` only marks the value as a string.
+        Value::Tagged(t) if t.tag == "!" => find_tag(&t.value),
+        Value::Tagged(t) => Some(t.tag.to_string()),
+        Value::Sequence(items) => items.iter().find_map(find_tag),
+        Value::Mapping(map) => map
+            .iter()
+            .find_map(|(k, v)| find_tag(k).or_else(|| find_tag(v))),
+        _ => None,
     }
 }
 
@@ -805,6 +831,43 @@ rules:
             Some(r#"eventSource equals "kms.amazonaws.com""#),
             "the non-negated condition is the one indexing uses"
         );
+    }
+
+    #[test]
+    fn rejects_yaml_tags_that_would_be_ignored() {
+        const V1: &str = r#"version: 1.0.0
+rules:
+  - name: Example
+    matches:
+      - field_name: eventName
+        regex: "^Decrypt$"
+"#;
+        const V2: &str = r#"version: 2.0.0
+rules:
+  - name: Example
+    matches:
+      - field: eventName
+        equals: "Decrypt"
+"#;
+        for (doc, from, to) in [
+            (V1, "version: 1.0.0", "!disabled\nversion: 1.0.0"),
+            (V1, "rules:", "rules: !disabled"),
+            (V1, "- name: Example", "- !disabled\n    name: Example"),
+            (V1, "regex: ", "regex: !not "),
+            (V2, "matches:", "matches: !any"),
+            (V2, "equals: ", "equals: !not "),
+            (V2, "equals: ", "!not equals: "),
+        ] {
+            assert!(RuleSet::parse(doc.as_bytes()).is_ok());
+            let tagged = doc.replace(from, to);
+            assert_ne!(tagged, doc);
+            let err = RuleSet::parse(tagged.as_bytes()).expect_err(&tagged);
+            assert!(err.to_string().contains("YAML tag"), "{err}\n{tagged}");
+        }
+        for value in ["! Decrypt", "!!str Decrypt", "\"!Decrypt\""] {
+            let doc = V2.replace("\"Decrypt\"", value);
+            assert!(RuleSet::parse(doc.as_bytes()).is_ok(), "{doc}");
+        }
     }
 
     #[test]
