@@ -45,7 +45,11 @@ const INPUT_CHUNK_BYTES: usize = 64 * 1024;
 /// `serde_json` reads an `io::Read` one byte at a time.
 const DECODED_BUFFER_BYTES: usize = 64 * 1024;
 const INPUT_CHANNEL_CAPACITY: usize = 4;
-const RECORD_CHANNEL_CAPACITY: usize = 16;
+/// In groups. Each can end in a record of up to `MAX_VALUE_BYTES`.
+const RECORD_CHANNEL_CAPACITY: usize = 4;
+/// Records cross the channel in groups of about this size: waking the receiver
+/// costs more than filtering a small record.
+const RECORD_BATCH_BYTES: usize = 32 * 1024;
 const OUTPUT_CHANNEL_CAPACITY: usize = 4;
 /// Drain the gzip encoder's sink into the output channel once it holds at
 /// least this many bytes — the knob that bounds output-side peak memory.
@@ -62,7 +66,7 @@ type ByteMsg = io::Result<Bytes>;
 /// One message from the blocking record-extraction task to the async
 /// processing block.
 enum StreamMsg {
-    Record(Box<str>),
+    Records(Vec<Box<str>>),
     Finished(FinishKind),
 }
 
@@ -310,11 +314,24 @@ impl<'de> Visitor<'de> for RecordsVisitor<'_> {
         A: SeqAccess<'de>,
     {
         self.budget.start_held();
+        let send = |batch| {
+            self.tx
+                .blocking_send(StreamMsg::Records(batch))
+                .map_err(|_| de::Error::custom("stream_run: record consumer gone"))
+        };
+        let mut batch = Vec::new();
+        let mut batch_bytes = 0;
         while let Some(RawText(record)) = seq.next_element::<RawText<Box<str>>>()? {
-            if self.tx.blocking_send(StreamMsg::Record(record)).is_err() {
-                return Err(de::Error::custom("stream_run: record consumer gone"));
+            batch_bytes += size_of_val(&record) + record.len();
+            batch.push(record);
+            if batch_bytes >= RECORD_BATCH_BYTES {
+                send(std::mem::take(&mut batch))?;
+                batch_bytes = 0;
             }
             self.budget.start_held();
+        }
+        if !batch.is_empty() {
+            send(batch)?;
         }
         Ok(true)
     }
@@ -540,52 +557,56 @@ pub async fn stream_run(
 
         let finish = loop {
             match raw_rx.recv().await {
-                Some(StreamMsg::Record(raw)) => {
-                    tally.record_in();
-                    let text = &*raw;
-                    let keep = match engine.evaluate_raw(text) {
-                        Ok(Decision::Keep) => true,
-                        Ok(Decision::Drop { rule_idx }) => {
-                            tally.drop_by_rule(rule_idx);
-                            false
-                        }
-                        Err(_) => {
-                            // Unparseable individual record: kept, never
-                            // dropped — parity with buffer_run.
-                            tally.parse_error();
-                            true
-                        }
-                    };
-
-                    if keep {
-                        let write_result: io::Result<()> = (|| {
-                            if !first {
-                                encoder.write_all(b",")?;
+                Some(StreamMsg::Records(batch)) => {
+                    for raw in batch {
+                        // `recv` is charged once per group, so other tasks would wait for all of it.
+                        tokio::task::consume_budget().await;
+                        tally.record_in();
+                        let text = &*raw;
+                        let keep = match engine.evaluate_raw(text) {
+                            Ok(Decision::Keep) => true,
+                            Ok(Decision::Drop { rule_idx }) => {
+                                tally.drop_by_rule(rule_idx);
+                                false
                             }
-                            encoder.write_all(text.as_bytes())?;
-                            Ok(())
-                        })();
-                        if let Err(e) = write_result {
-                            // Abort before returning: dropping `out_tx` alone
-                            // is a clean EOF, so `put_stream` would complete
-                            // the upload and commit an object with no `]}` and
-                            // no gzip trailer.
-                            let _ = out_tx
-                                .send(Err(io::Error::other("aborting: gzip write failed")))
-                                .await;
-                            return Err(CoreError::Internal(e.to_string()));
-                        }
-                        first = false;
-                        tally.keep();
-                    }
+                            Err(_) => {
+                                // Unparseable individual record: kept, never
+                                // dropped — parity with buffer_run.
+                                tally.parse_error();
+                                true
+                            }
+                        };
 
-                    if encoder.get_ref().len() >= OUTPUT_FLUSH_THRESHOLD {
-                        let chunk = std::mem::take(encoder.get_mut());
-                        bytes_out += chunk.len() as u64;
-                        // A closed body means `put_stream` already returned:
-                        // stop, so the producer and the download stop too.
-                        if out_tx.send(Ok(Bytes::from(chunk))).await.is_err() {
-                            return Ok(None);
+                        if keep {
+                            let write_result: io::Result<()> = (|| {
+                                if !first {
+                                    encoder.write_all(b",")?;
+                                }
+                                encoder.write_all(text.as_bytes())?;
+                                Ok(())
+                            })();
+                            if let Err(e) = write_result {
+                                // Abort before returning: dropping `out_tx` alone
+                                // is a clean EOF, so `put_stream` would complete
+                                // the upload and commit an object with no `]}` and
+                                // no gzip trailer.
+                                let _ = out_tx
+                                    .send(Err(io::Error::other("aborting: gzip write failed")))
+                                    .await;
+                                return Err(CoreError::Internal(e.to_string()));
+                            }
+                            first = false;
+                            tally.keep();
+                        }
+
+                        if encoder.get_ref().len() >= OUTPUT_FLUSH_THRESHOLD {
+                            let chunk = std::mem::take(encoder.get_mut());
+                            bytes_out += chunk.len() as u64;
+                            // A closed body means `put_stream` already returned:
+                            // stop, so the producer and the download stop too.
+                            if out_tx.send(Ok(Bytes::from(chunk))).await.is_err() {
+                                return Ok(None);
+                            }
                         }
                     }
                 }
@@ -751,6 +772,54 @@ rules:
         let mut encoder = GzEncoder::new(Vec::new(), Compression::new(6));
         encoder.write_all(body).unwrap();
         encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn extracted_batches_keep_order_and_stay_bounded() {
+        let mut records: Vec<String> = (0..5_000).map(|i| format!("{{\"n\":{i}}}")).collect();
+        records.insert(2_500, format!("{{\"big\":\"{}\"}}", "x".repeat(200_000)));
+        let input = gzip_bytes(format!("{{\"Records\":[{}]}}", records.join(",")).as_bytes());
+
+        let (in_tx, in_rx) = mpsc::channel::<ByteMsg>(1);
+        in_tx.try_send(Ok(Bytes::from(input))).unwrap();
+        drop(in_tx);
+        let (tx, mut rx) = mpsc::channel(records.len() + 1);
+        extract_records(ChannelSyncRead::new(in_rx), tx);
+
+        let mut seen = Vec::new();
+        let mut batches = 0;
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                StreamMsg::Records(batch) => {
+                    let before_last: usize = batch.iter().rev().skip(1).map(|r| r.len() + 16).sum();
+                    assert!(before_last < RECORD_BATCH_BYTES);
+                    batches += 1;
+                    seen.extend(batch.into_iter().map(String::from));
+                }
+                StreamMsg::Finished(kind) => assert!(matches!(kind, FinishKind::RecordsFound)),
+            }
+        }
+        assert_eq!(seen, records);
+        assert!(batches > 1 && batches < 20, "{batches} batches");
+    }
+
+    #[tokio::test]
+    async fn filtering_a_group_yields_to_other_tasks() {
+        const RECORDS: usize = 100_000;
+        let body = format!("{{\"Records\":[{}]}}", vec!["1"; RECORDS].join(","));
+        let input = Box::new(std::io::Cursor::new(gzip_bytes(body.as_bytes())));
+        let (engine, cfg) = (no_op_engine(), Processing::default());
+        let (metrics, store) = (Metrics::default(), InMemoryStore::new());
+        let mut run = Box::pin(stream_run(input, &engine, &cfg, &metrics, &store, "b", "k"));
+
+        let mut polls = 0;
+        std::future::poll_fn(|cx| {
+            polls += 1;
+            run.as_mut().poll(cx)
+        })
+        .await
+        .unwrap();
+        assert!(polls > RECORDS / 200, "{polls} polls");
     }
 
     fn gunzip(input: &[u8]) -> Vec<u8> {
