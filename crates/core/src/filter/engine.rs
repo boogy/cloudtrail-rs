@@ -33,7 +33,7 @@ enum Op {
     /// Exact string equality -- cheaper than a regex and directly indexable.
     Equals(String),
     /// Membership in a fixed literal set.
-    AnyOf(std::collections::HashSet<String>),
+    AnyOf(std::collections::BTreeSet<String>),
     /// `true`: the path resolves to no scalar. `false`: it resolves to one.
     /// This is the condition v1 cannot express (spec F1).
     Absent(bool),
@@ -115,11 +115,7 @@ fn index_literals(matches: &[CompiledMatch], field: &str) -> Option<Vec<String>>
         .find_map(|m| match &m.op {
             Op::Regex(re) => extract_literals(re.as_str()),
             Op::Equals(s) => Some(vec![s.clone()]),
-            Op::AnyOf(set) => {
-                let mut v: Vec<String> = set.iter().cloned().collect();
-                v.sort();
-                Some(v)
-            }
+            Op::AnyOf(set) => Some(set.iter().cloned().collect()),
             Op::Absent(_) => None,
         })
 }
