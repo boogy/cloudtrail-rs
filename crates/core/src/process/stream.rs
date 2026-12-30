@@ -45,7 +45,8 @@ const INPUT_CHUNK_BYTES: usize = 64 * 1024;
 /// `serde_json` reads an `io::Read` one byte at a time.
 const DECODED_BUFFER_BYTES: usize = 64 * 1024;
 const INPUT_CHANNEL_CAPACITY: usize = 4;
-const RECORD_CHANNEL_CAPACITY: usize = 16;
+/// In groups. Each can end in a record of up to `MAX_VALUE_BYTES`.
+const RECORD_CHANNEL_CAPACITY: usize = 4;
 /// Records cross the channel in groups of about this size: waking the receiver
 /// costs more than filtering a small record.
 const RECORD_BATCH_BYTES: usize = 32 * 1024;
@@ -558,6 +559,8 @@ pub async fn stream_run(
             match raw_rx.recv().await {
                 Some(StreamMsg::Records(batch)) => {
                     for raw in batch {
+                        // `recv` is charged once per group, so other tasks would wait for all of it.
+                        tokio::task::consume_budget().await;
                         tally.record_in();
                         let text = &*raw;
                         let keep = match engine.evaluate_raw(text) {
@@ -798,6 +801,25 @@ rules:
         }
         assert_eq!(seen, records);
         assert!(batches > 1 && batches < 20, "{batches} batches");
+    }
+
+    #[tokio::test]
+    async fn filtering_a_group_yields_to_other_tasks() {
+        const RECORDS: usize = 100_000;
+        let body = format!("{{\"Records\":[{}]}}", vec!["1"; RECORDS].join(","));
+        let input = Box::new(std::io::Cursor::new(gzip_bytes(body.as_bytes())));
+        let (engine, cfg) = (no_op_engine(), Processing::default());
+        let (metrics, store) = (Metrics::default(), InMemoryStore::new());
+        let mut run = Box::pin(stream_run(input, &engine, &cfg, &metrics, &store, "b", "k"));
+
+        let mut polls = 0;
+        std::future::poll_fn(|cx| {
+            polls += 1;
+            run.as_mut().poll(cx)
+        })
+        .await
+        .unwrap();
+        assert!(polls > RECORDS / 200, "{polls} polls");
     }
 
     fn gunzip(input: &[u8]) -> Vec<u8> {
