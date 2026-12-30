@@ -2451,6 +2451,18 @@ fn rules_endpoint() -> String {
                 rules.to_string()
             };
             let body_sent = if head.starts_with(b"HEAD") { "" } else { &body };
+            let refused = String::from_utf8_lossy(&head)
+                .to_ascii_lowercase()
+                .lines()
+                .filter_map(|line| line.strip_prefix("x-amz-expected-bucket-owner: "))
+                .any(|owner| owner != RULES_BUCKET_OWNER);
+            if refused {
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            }
             let _ = write!(
                 conn,
                 "HTTP/1.1 200 OK\r\nETag: \"1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_sent}",
@@ -2459,6 +2471,73 @@ fn rules_endpoint() -> String {
         }
     });
     endpoint
+}
+
+const RULES_BUCKET_OWNER: &str = "111122223333";
+
+#[test]
+fn validate_and_test_refuse_rules_from_another_accounts_bucket() {
+    let endpoint = rules_endpoint();
+    let sample_path = temp_path("owner-sample.json.gz");
+    std::fs::write(&sample_path, gzip_bytes(MIXED)).unwrap();
+    let sample = sample_path.to_str().unwrap();
+    let run = |args: &[&str], owner: Option<&str>| {
+        let mut command = Command::cargo_bin("cloudtrail-rs").unwrap();
+        command.args(args);
+        if let Some(owner) = owner {
+            command.args(["--expected-bucket-owner", owner]);
+        }
+        command
+            .env_clear()
+            .env("HOME", "/nonexistent")
+            .env("AWS_CONFIG_FILE", "/dev/null")
+            .env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+            .env("AWS_REGION", "us-east-1")
+            .env("AWS_ENDPOINT_URL", &endpoint)
+            .env("AWS_ACCESS_KEY_ID", "x")
+            .env("AWS_SECRET_ACCESS_KEY", "x")
+            .output()
+            .unwrap()
+    };
+    let s3 = "s3://rules-bucket/rules.json";
+    for args in [&["validate", s3][..], &["test", s3, sample]] {
+        for owner in [None, Some(RULES_BUCKET_OWNER)] {
+            let output = run(args, owner);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{args:?} {owner:?}: {stderr}");
+        }
+        let output = run(args, Some("999999999999"));
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    std::fs::remove_file(&sample_path).unwrap();
+}
+
+#[test]
+fn expected_bucket_owner_is_refused_where_it_cannot_be_checked() {
+    for (uri, owner, reason) in [
+        ("rules.yaml", RULES_BUCKET_OWNER, "only to s3:// rules"),
+        (
+            "file:///rules.yaml",
+            RULES_BUCKET_OWNER,
+            "only to s3:// rules",
+        ),
+        ("ssm:///ct/rules", RULES_BUCKET_OWNER, "only to s3:// rules"),
+        ("s3://b/k", "1234", "not a 12-digit"),
+        ("s3://b/k", "", "not a 12-digit"),
+    ] {
+        for args in [&["validate", uri][..], &["test", uri, "sample.json.gz"]] {
+            let output = Command::cargo_bin("cloudtrail-rs")
+                .unwrap()
+                .args(args)
+                .args(["--expected-bucket-owner", owner])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{args:?} {owner:?}");
+            assert!(stderr.contains(reason), "{args:?} {owner:?}: {stderr}");
+        }
+    }
 }
 
 #[test]

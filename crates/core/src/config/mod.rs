@@ -12,7 +12,7 @@ pub use rules::{Match, Rule, RuleSet};
 pub use settings::{
     Behavior, Destination, KeyFilter, MetricsMode, Observability, OnConfigError, OnMissingObject,
     OnObjectTooLarge, OnParseError, OnUnrecognizedObject, Processing, ProcessingMode, Rules,
-    Settings, Source, Sqs, SqsBodyFormat,
+    Settings, Source, Sqs, SqsBodyFormat, is_account_id,
 };
 pub use store::{Compile, ConfigStore};
 pub use uri::ConfigUri;

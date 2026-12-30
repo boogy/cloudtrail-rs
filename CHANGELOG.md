@@ -129,6 +129,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **`cli validate` and `cli test` accept `--expected-bucket-owner <ACCOUNT_ID>`** for `s3://` rules. S3 rejects the read if another account owns the bucket. `filter` and the Lambdas already had this check through the settings.
 - **`destination.include_source_bucket` / `CT_DEST_INCLUDE_SOURCE_BUCKET`** writes to `{key_prefix}{source bucket}/{source key}`. With several `source.allowed_buckets`, the same key in two of them was one destination object, and the later write replaced the earlier without an error. It is off by default, so existing keys do not change; the function warns at startup when several source buckets are set without it.
 
 ### Changed

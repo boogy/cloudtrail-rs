@@ -25,7 +25,7 @@ use cloudtrail_rs_aws::{
 };
 use cloudtrail_rs_core::config::{
     Behavior, ConfigUri, KeyFilter, OnObjectTooLarge, OnParseError, OnUnrecognizedObject,
-    Processing, ProcessingMode, RuleSet, Settings, Source,
+    Processing, ProcessingMode, RuleSet, Settings, Source, is_account_id,
 };
 use cloudtrail_rs_core::error::{CoreError, StoreError, error_chain};
 use cloudtrail_rs_core::filter::{Decision, Engine};
@@ -85,6 +85,10 @@ enum Command {
         /// still works, but checks every rule against every record.
         #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(0..=100))]
         max_unindexed: Option<u8>,
+        /// 12-digit id of the account that must own the bucket of `s3://` rules.
+        /// S3 rejects the read if another account owns it.
+        #[arg(long, value_name = "ACCOUNT_ID", value_parser = parse_account_id)]
+        expected_bucket_owner: Option<String>,
     },
     /// Evaluate every record in a decompressed CloudTrail sample against a
     /// ruleset, reporting KEEP/DROP (with rule name) per record plus a
@@ -94,6 +98,10 @@ enum Command {
         rules: String,
         /// Local `.json.gz` sample (a gzip'd `{"Records": [...]}` envelope).
         sample: PathBuf,
+        /// 12-digit id of the account that must own the bucket of `s3://` rules.
+        /// S3 rejects the read if another account owns it.
+        #[arg(long, value_name = "ACCOUNT_ID", value_parser = parse_account_id)]
+        expected_bucket_owner: Option<String>,
     },
     /// Filter CloudTrail gzip objects through the same two processors the
     /// Lambda runs.
@@ -128,6 +136,14 @@ enum Command {
         /// environment would load: `SETTINGS_URI`, if set, plus `CT_*`.
         path: Option<PathBuf>,
     },
+}
+
+fn parse_account_id(s: &str) -> Result<String, String> {
+    if is_account_id(s) {
+        Ok(s.to_string())
+    } else {
+        Err("not a 12-digit AWS account id".to_string())
+    }
 }
 
 /// A filesystem path or an `s3://bucket/prefix` URI. `filter`'s source and
@@ -465,6 +481,14 @@ async fn load_rules_bytes(uri: &str, expected_owner: Option<String>) -> anyhow::
     }
 }
 
+/// Refuses `--expected-bucket-owner` for rules that are not on S3, where nothing would check it.
+fn check_owner_applies(uri: &str, expected_owner: Option<&str>) -> anyhow::Result<()> {
+    if expected_owner.is_some() && !matches!(ConfigUri::parse(uri), Ok(ConfigUri::S3 { .. })) {
+        anyhow::bail!("--expected-bucket-owner applies only to s3:// rules, not {uri:?}");
+    }
+    Ok(())
+}
+
 /// Builds an `Engine` from a rules `uri`, along with the `RuleSet` it consumed —
 /// `validate` needs the original rule data to explain each `always_rules()` entry.
 async fn load_engine(
@@ -496,8 +520,13 @@ fn explain_always_rule(rule_set: &RuleSet, rule_idx: usize) -> String {
     }
 }
 
-async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()> {
-    let bytes = load_rules_bytes(uri, None).await?;
+async fn cmd_validate(
+    uri: &str,
+    max_unindexed: Option<u8>,
+    expected_owner: Option<String>,
+) -> anyhow::Result<()> {
+    check_owner_applies(uri, expected_owner.as_deref())?;
+    let bytes = load_rules_bytes(uri, expected_owner).await?;
     let (engine, rule_set) = build_engine(&bytes)?;
     if bytes.len() > MAX_RULES_BYTES {
         progress!(
@@ -544,8 +573,13 @@ async fn cmd_validate(uri: &str, max_unindexed: Option<u8>) -> anyhow::Result<()
     Ok(())
 }
 
-async fn cmd_test(rules_uri: &str, sample_path: &Path) -> anyhow::Result<()> {
-    let (engine, _rule_set) = load_engine(rules_uri, None).await?;
+async fn cmd_test(
+    rules_uri: &str,
+    sample_path: &Path,
+    expected_owner: Option<String>,
+) -> anyhow::Result<()> {
+    check_owner_applies(rules_uri, expected_owner.as_deref())?;
+    let (engine, _rule_set) = load_engine(rules_uri, expected_owner).await?;
 
     let gz_bytes =
         std::fs::read(sample_path).with_context(|| format!("failed to read {sample_path:?}"))?;
@@ -1626,8 +1660,16 @@ async fn main() -> anyhow::Result<()> {
     init_tracing();
 
     let result = match cli.command {
-        Command::Validate { uri, max_unindexed } => cmd_validate(&uri, max_unindexed).await,
-        Command::Test { rules, sample } => cmd_test(&rules, &sample).await,
+        Command::Validate {
+            uri,
+            max_unindexed,
+            expected_bucket_owner,
+        } => cmd_validate(&uri, max_unindexed, expected_bucket_owner).await,
+        Command::Test {
+            rules,
+            sample,
+            expected_bucket_owner,
+        } => cmd_test(&rules, &sample, expected_bucket_owner).await,
         Command::Filter {
             source,
             dest,
