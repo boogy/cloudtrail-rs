@@ -1,6 +1,6 @@
 services:
   ministack:
-    image: ministackorg/ministack:1.6.4@sha256:ed707ef229b63c780398228f8bd60d1c3fd537fdfc9aefbe69b515605abd4779
+    image: ministackorg/ministack:1.6.5@sha256:19d8725a2cf171c6de3a742b9ed83c7a5e6ea7033e67d6be080cda3e1eec4006
     ports:
       - "127.0.0.1:4566:4566"
     environment:
